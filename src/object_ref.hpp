@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -12,14 +13,32 @@ namespace reabridge {
 // REAPER frees and recreates objects when they are deleted, undone and redone,
 // and reuses their addresses for other objects, so a live pointer need not be
 // the object it was. The GUID REAPER gives an object stays, so it decides which
-// object is meant. Use on the main thread only, except for construction.
+// object is meant. Objects that are no part of a project have no GUID; those
+// belong to the reference, which destroys them. Use on the main thread only,
+// except for make_object_ref.
 class ObjectRef {
   public:
+    using Destroy = void (*)(void *);
+
     // type is the C type, such as "MediaTrack*". Refers to nothing until bound.
     explicit ObjectRef(const char *type) : type_(type) {}
+    ~ObjectRef();
+
+    ObjectRef(const ObjectRef &) = delete;
+    ObjectRef &operator=(const ObjectRef &) = delete;
 
     // Refers to the object at pointer from now on.
     void bind(void *pointer);
+
+    // Refers to the object at pointer, which was just created, and destroys it
+    // in the end. It reads from what parent refers to, so it is of no use any
+    // more when that is gone or recreated elsewhere.
+    void own(void *pointer, Destroy destroy, std::shared_ptr<ObjectRef> parent);
+
+    // Destroys an owned object now.
+    void destroy();
+
+    bool owns() const { return destroy_ != nullptr; }
 
     // The present address of the object. Throws when it no longer exists, or
     // when nothing was bound.
@@ -30,7 +49,18 @@ class ObjectRef {
     ReaProject *project_ = nullptr;
     void *pointer_ = nullptr;
     std::string guid_; // empty for a project or a source, which have none
+
+    Destroy destroy_ = nullptr; // null unless the object is owned
+    std::shared_ptr<ObjectRef> parent_;
+    void *parent_pointer_ = nullptr;
 };
+
+// Runs a function on REAPER's main thread some time later.
+using Post = std::function<void(std::function<void()>)>;
+
+// Makes a reference that can be released on any thread: an owned object is
+// destroyed on the main thread.
+std::shared_ptr<ObjectRef> make_object_ref(const char *type, const Post &post);
 
 // The address to pass to REAPER for a parameter given ref, where a missing one
 // is a null pointer if the parameter allows it.

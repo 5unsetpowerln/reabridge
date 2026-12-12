@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <string_view>
+#include <utility>
 
 #include <kj/debug.h>
 
@@ -94,7 +95,32 @@ void ObjectRef::bind(void *pointer) {
     }
 }
 
+ObjectRef::~ObjectRef() {
+    if (owns() && pointer_)
+        destroy_(pointer_);
+}
+
+void ObjectRef::own(void *pointer, Destroy destroy,
+                    std::shared_ptr<ObjectRef> parent) {
+    pointer_ = pointer;
+    destroy_ = destroy;
+    parent_ = std::move(parent);
+    parent_pointer_ = parent_ ? parent_->get() : nullptr;
+}
+
+void ObjectRef::destroy() {
+    KJ_REQUIRE(owns(), "REAPER destroys this object itself", type_);
+    KJ_REQUIRE(pointer_, "the object was destroyed already", type_);
+    destroy_(std::exchange(pointer_, nullptr));
+}
+
 void *ObjectRef::get() {
+    if (owns()) {
+        KJ_REQUIRE(pointer_, "the object was destroyed", type_);
+        KJ_REQUIRE(!parent_ || parent_->get() == parent_pointer_,
+                   "what the object was made from is not what it was", type_);
+        return pointer_;
+    }
     KJ_REQUIRE(pointer_, "the call that was to return this object found none",
                type_);
     // ValidatePtr2 ignores its first argument when asked about a project.
@@ -116,6 +142,15 @@ void *ObjectRef::get() {
         });
     KJ_REQUIRE(found, "the object no longer exists", type_);
     return pointer_ = found;
+}
+
+std::shared_ptr<ObjectRef> make_object_ref(const char *type, const Post &post) {
+    return {new ObjectRef(type), [post](ObjectRef *ref) {
+                if (ref->owns())
+                    post([ref] { delete ref; });
+                else
+                    delete ref;
+            }};
 }
 
 void *address_of(const std::shared_ptr<ObjectRef> &ref, bool nullable) {

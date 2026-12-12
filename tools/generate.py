@@ -42,6 +42,13 @@ HANDLES = {
     "MediaItem_Take*": "MediaItemTake",
     "TrackEnvelope*": "TrackEnvelope",
     "PCM_source*": "PcmSource",
+    "AudioAccessor*": "AudioAccessor",
+}
+# Functions that create an object the caller has to destroy -> the function that does. The handle destroys it
+# when the client lets go of it, or calls that function. The object is tied to the first handle it was made from.
+CREATES = {
+    "CreateTakeAudioAccessor": "DestroyAudioAccessor",
+    "CreateTrackAudioAccessor": "DestroyAudioAccessor",
 }
 # These hand over a source or free it, and nothing here keeps track of who owns one: a source freed or
 # given away while a take still plays it crashes REAPER. The sources of takes are only looked at.
@@ -58,6 +65,7 @@ ARRAYS = {
     # Two or three blocks of samples, the third one when want_extra_type is given.
     ("GetMediaItemTake_Peaks", "buf"): "numchannels * numsamplesperchannel * (want_extra_type ? 3 : 2)",
     ("PCM_Source_GetPeaks", "buf"): "numchannels * numsamplesperchannel * (want_extra_type ? 3 : 2)",
+    ("GetAudioAccessorSamples", "samplebuffer"): "numchannels * numsamplesperchannel",
 }
 MAX_ARRAY = 4 * 1024 * 1024  # elements
 OPTIONAL_STRUCTS = {"Int32": "OptionalInt32", "UInt32": "OptionalUInt32", "Bool": "OptionalBool", "Float64": "OptionalFloat64"}
@@ -288,10 +296,16 @@ def render_server(functions):
         "namespace reabridge {",
         "",
         "struct HandleSets {",
+        "  Post post;",
         *(f"  HandleSet<rpc::{iface}> {handle_set(ctype)};" for ctype, iface in HANDLES.items()),
         "};",
         "",
-        "std::shared_ptr<HandleSets> make_handle_sets() { return std::make_shared<HandleSets>(); }",
+        "std::shared_ptr<HandleSets> make_handle_sets(Post post)",
+        "{",
+        "  auto sets = std::make_shared<HandleSets>();",
+        "  sets->post = std::move(post);",
+        "  return sets;",
+        "}",
         "",
         "namespace {",
         "",
@@ -354,7 +368,7 @@ def render_method(f):
     o.append("    auto expected = caller_->expectation();")
     if f.ret_kind == "handle":
         # Lets later calls use the handle before this one has run.
-        o.append(f'    auto resultRef = std::make_shared<ObjectRef>("{f.ret}");')
+        o.append(f'    auto resultRef = make_object_ref("{f.ret}", handles_->post);')
         o.append(f"    rpc::{f.ret_capnp}::Client resultHandle = handles_->{handle_set(f.ret)}.wrap(resultRef);")
         o.append(f"    capnp::PipelineBuilder<rpc::Reaper::{cap(f.method)}Results> pipeline;")
         o.append("    pipeline.setResult(resultHandle);")
@@ -440,7 +454,10 @@ def render_method(f):
             args.append(f"&{v(p)}")
     call = f"::{f.name}({', '.join(args)})"
     returned = []
-    if f.ret_kind == "void":
+    if f.name in CREATES.values():
+        # The handle owns the object, and calls the function itself.
+        body.append(f"      {v(handles[0])}Ref->destroy();")
+    elif f.ret_kind == "void":
         body.append(f"      {call};")
     elif f.ret_kind == "text":
         if f.ret == "GUID*":
@@ -453,7 +470,12 @@ def render_method(f):
         returned.append("result ? std::optional<std::string>(result) : std::nullopt")
     elif f.ret_kind == "handle":
         body.append(f"      void* result = {call};")
-        body.append("      if (result) resultRef->bind(result);")
+        if f.name in CREATES:
+            destroy = f"[](void* p) {{ ::{CREATES[f.name]}(static_cast<{f.ret}>(p)); }}"
+            parent = f"{v(handles[0])}Ref" if handles else "nullptr"
+            body.append(f"      if (result) resultRef->own(result, {destroy}, {parent});")
+        else:
+            body.append("      if (result) resultRef->bind(result);")
         returned.append("result != nullptr")
     else:
         body.append(f"      {f.ret_cxx} result = {call};")

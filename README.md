@@ -37,6 +37,8 @@ lower camel case (`GetTrackName` becomes `getTrackName`); the naming rules are i
 - The media sources of takes are capabilities too. They have no GUID either, so one is only checked to
   be in use in its project; get it from the take each time. Functions that create, free or replace a
   source are left out, as a mistake there crashes REAPER.
+- Audio accessors, which read the samples of a track or take, belong to the client. One is destroyed
+  when the client lets go of it or disconnects, and fails once its track or take is gone.
 - A function is left out when the direction or the type of a parameter cannot be told from the
   header (window handles, LICE bitmaps, callbacks and so on). `mise run generate` lists them.
 - The schema is committed, and an ordinal never changes once given. The build fails when the

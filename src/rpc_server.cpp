@@ -49,7 +49,10 @@ class BridgeServer final : public rpc::Bridge::Server {
 
   private:
     MainThread &main_thread_;
-    std::shared_ptr<HandleSets> handles_ = make_handle_sets();
+    std::shared_ptr<HandleSets> handles_ =
+        make_handle_sets([&main_thread = main_thread_](auto job) {
+            main_thread.post(std::move(job));
+        });
     rpc::Reaper::Client reaper_;
 };
 

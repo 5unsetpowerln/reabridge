@@ -11,6 +11,7 @@ interface MediaItem {}
 interface MediaItemTake {}
 interface TrackEnvelope {}
 interface PcmSource {}
+interface AudioAccessor {}
 
 struct OptionalInt32 { value @0 :Int32; }
 struct OptionalUInt32 { value @0 :UInt32; }
@@ -2052,4 +2053,33 @@ interface Reaper {
   mkvolstr @670 (vol :Float64) -> (strNeed64 :Text);
   # Gets block of peak samples to buf. Note that the peak samples are interleaved, but in two or three blocks (maximums, then minimums, then extra). Return value has 20 bits of returned sample count, then 4 bits of output_mode (0xf00000), then a bit to signify whether extra_type was available (0x1000000). extra_type can be 115 ('s') for spectral information, which will return peak samples as integers with the low 15 bits frequency, next 14 bits tonality.
   pcmSourceGetPeaks @671 (src :PcmSource, peakrate :Float64, starttime :Float64, numchannels :Int32, numsamplesperchannel :Int32, wantExtraType :Int32) -> (result :Int32, buf :List(Float64));
+  # Returns true if the underlying samples (track or media item take) have changed, but does not update the audio accessor, so the user can selectively call AudioAccessorValidateState only when needed. See CreateTakeAudioAccessor, CreateTrackAudioAccessor, DestroyAudioAccessor, GetAudioAccessorEndTime, GetAudioAccessorSamples.
+  audioAccessorStateChanged @672 (accessor :AudioAccessor) -> (result :Bool);
+  # Force the accessor to reload its state from the underlying track or media item take. See CreateTakeAudioAccessor, CreateTrackAudioAccessor, DestroyAudioAccessor, AudioAccessorStateChanged, GetAudioAccessorStartTime, GetAudioAccessorEndTime, GetAudioAccessorSamples.
+  audioAccessorUpdate @673 (accessor :AudioAccessor) -> ();
+  # Validates the current state of the audio accessor -- must ONLY call this from the main thread. Returns true if the state changed.
+  audioAccessorValidateState @674 (accessor :AudioAccessor) -> (result :Bool);
+  # Create an audio accessor object for this take. Must only call from the main thread. See CreateTrackAudioAccessor, DestroyAudioAccessor, AudioAccessorStateChanged, GetAudioAccessorStartTime, GetAudioAccessorEndTime, GetAudioAccessorSamples.
+  createTakeAudioAccessor @675 (take :MediaItemTake) -> (result :AudioAccessor);
+  # Create an audio accessor object for this track. Must only call from the main thread. See CreateTakeAudioAccessor, DestroyAudioAccessor, AudioAccessorStateChanged, GetAudioAccessorStartTime, GetAudioAccessorEndTime, GetAudioAccessorSamples.
+  createTrackAudioAccessor @676 (track :MediaTrack) -> (result :AudioAccessor);
+  # Destroy an audio accessor. Must only call from the main thread. See CreateTakeAudioAccessor, CreateTrackAudioAccessor, AudioAccessorStateChanged, GetAudioAccessorStartTime, GetAudioAccessorEndTime, GetAudioAccessorSamples.
+  destroyAudioAccessor @677 (accessor :AudioAccessor) -> ();
+  # Get the end time of the audio that can be returned from this accessor. See CreateTakeAudioAccessor, CreateTrackAudioAccessor, DestroyAudioAccessor, AudioAccessorStateChanged, GetAudioAccessorStartTime, GetAudioAccessorSamples.
+  getAudioAccessorEndTime @678 (accessor :AudioAccessor) -> (result :Float64);
+  # Deprecated. See AudioAccessorStateChanged instead.
+  getAudioAccessorHash @679 (accessor :AudioAccessor) -> (hashNeed128 :Text);
+  # Get a block of samples from the audio accessor. Samples are extracted immediately pre-FX, and returned interleaved (first sample of first channel, first sample of second channel...). Returns 0 if no audio, 1 if audio, -1 on error. See CreateTakeAudioAccessor, CreateTrackAudioAccessor, DestroyAudioAccessor, AudioAccessorStateChanged, GetAudioAccessorStartTime, GetAudioAccessorEndTime.//
+  # This function has special handling in Python, and only returns two objects, the API function return value, and the sample buffer. Example usage:
+  # <code>tr = RPR_GetTrack(0, 0)
+  # aa = RPR_CreateTrackAudioAccessor(tr)
+  # buf = list([0]*2*1024) # 2 channels, 1024 samples each, initialized to zero
+  # pos = 0.0
+  # (ret, buf) = GetAudioAccessorSamples(aa, 44100, 2, pos, 1024, buf)
+  # # buf now holds the first 2*1024 audio samples from the track.
+  # # typically GetAudioAccessorSamples() would be called within a loop, increasing pos each time.
+  # </code>
+  getAudioAccessorSamples @680 (accessor :AudioAccessor, samplerate :Int32, numchannels :Int32, starttimeSec :Float64, numsamplesperchannel :Int32) -> (result :Int32, samplebuffer :List(Float64));
+  # Get the start time of the audio that can be returned from this accessor. See CreateTakeAudioAccessor, CreateTrackAudioAccessor, DestroyAudioAccessor, AudioAccessorStateChanged, GetAudioAccessorEndTime, GetAudioAccessorSamples.
+  getAudioAccessorStartTime @681 (accessor :AudioAccessor) -> (result :Float64);
 }

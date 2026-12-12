@@ -382,3 +382,32 @@ def test_reads_peaks(tmp_path, at_reaper):
                 await reaper.PCM_Source_GetPeaks(source, 10.0, 0.0, channels, samples, 0)
 
     run(test)
+
+
+def test_reads_samples(tmp_path, at_reaper):
+    steps(tmp_path / "steps.wav")
+
+    async def test(reaper):
+        track, take = await insert(reaper, at_reaper(tmp_path / "steps.wav"))
+        of_take = await reaper.CreateTakeAudioAccessor(take)
+        of_track = await reaper.CreateTrackAudioAccessor(track)
+        for accessor in (of_take, of_track):
+            assert await reaper.GetAudioAccessorEndTime(accessor) == pytest.approx(2)
+            assert await reaper.GetAudioAccessorSamples(accessor, 8000, 2, 0.5, 4) == (1, [0.0] * 8)
+            answer, samples = await reaper.GetAudioAccessorSamples(accessor, 8000, 2, 1.5, 4)
+            assert answer == 1 and samples == pytest.approx([0.5, -0.25] * 4, abs=0.001)
+            with pytest.raises(capnp.KjException, match="too much"):
+                await reaper.GetAudioAccessorSamples(accessor, 8000, 64, 0, 2**20)
+
+        await reaper.DestroyAudioAccessor(of_take)
+        with pytest.raises(capnp.KjException, match="was destroyed"):
+            await reaper.GetAudioAccessorEndTime(of_take)
+        with pytest.raises(capnp.KjException, match="was destroyed"):
+            await reaper.DestroyAudioAccessor(of_take)
+
+        await reaper.DeleteTrack(track)
+        with pytest.raises(capnp.KjException, match="no longer exists"):
+            await reaper.GetAudioAccessorSamples(of_track, 8000, 2, 0.5, 4)
+
+    run(test)
+    run(test)  # what the first connection left behind was destroyed after the track it was made from

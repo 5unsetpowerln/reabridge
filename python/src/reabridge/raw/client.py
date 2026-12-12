@@ -39,7 +39,7 @@ def load_schema():
 
 
 class Handle:
-    """A REAPER object (a project, track, item, take or envelope) held by the plug-in.
+    """A REAPER object, such as a project, track or item, held by the plug-in.
 
     It stays valid as long as the object exists in REAPER; a call given a handle to an object that
     was deleted fails. Two handles to the same object are different handles.
@@ -151,7 +151,7 @@ class Reaper:
         self._methods = _reaper_schema().Reaper.schema.methods
         self._interfaces = {
             getattr(_reaper_schema(), name).schema.node.id: name
-            for name in ("ReaProject", "MediaTrack", "MediaItem", "MediaItemTake", "TrackEnvelope", "PcmSource")
+            for name in ("ReaProject", "MediaTrack", "MediaItem", "MediaItemTake", "TrackEnvelope", "PcmSource", "AudioAccessor")
         }
 
     def __getattr__(self, c_name: str) -> _Method:

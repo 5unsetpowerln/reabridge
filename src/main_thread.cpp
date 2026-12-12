@@ -38,12 +38,23 @@ MainThread::MainThread(REAPER_PLUGIN_HINSTANCE instance, HWND main_window) {
         throw std::runtime_error("cannot create a window for its messages");
 }
 
-MainThread::~MainThread() { DestroyWindow(window_); }
+MainThread::~MainThread() {
+    DestroyWindow(window_);
+    std::deque<std::function<void()>> dropped;
+    {
+        std::lock_guard lock(mutex_);
+        stopped_ = true;
+        dropped.swap(jobs_);
+    }
+    // What the jobs held may post another one while they are destroyed here.
+}
 
 void MainThread::post(std::function<void()> job) {
     bool was_empty;
     {
         std::lock_guard lock(mutex_);
+        if (stopped_)
+            return;
         was_empty = jobs_.empty();
         jobs_.push_back(std::move(job));
     }

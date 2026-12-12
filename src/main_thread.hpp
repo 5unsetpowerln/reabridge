@@ -24,7 +24,8 @@ class MainThread {
     MainThread(const MainThread &) = delete;
     MainThread &operator=(const MainThread &) = delete;
 
-    // Queues job and wakes the main thread. Callable from any thread.
+    // Queues job and wakes the main thread. Callable from any thread. Jobs
+    // still queued in the end are dropped.
     void post(std::function<void()> job);
 
     // Runs f on the main thread and resolves, in the calling thread's event
@@ -45,6 +46,7 @@ class MainThread {
     HWND window_ = nullptr;
     std::mutex mutex_;
     std::deque<std::function<void()>> jobs_;
+    bool stopped_ = false;
 };
 
 } // namespace reabridge
