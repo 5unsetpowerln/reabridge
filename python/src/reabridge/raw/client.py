@@ -115,6 +115,8 @@ class _Method:
                 values.append(None)
             elif kind is not None:
                 values.append(Handle(kind, getattr(response, name)))
+            elif which == "list":
+                values.append(list(getattr(response, name)))
             else:
                 values.append(getattr(response, name))
         if not values:

@@ -2023,4 +2023,33 @@ interface Reaper {
   pcmSourceBuildPeaks @657 (src :PcmSource, mode :Int32) -> (result :Int32);
   # If a section/reverse block, retrieves offset/len/reverse. return true if success
   pcmSourceGetSectionInfo @658 (src :PcmSource) -> (result :Bool, offs :Float64, len :Float64, rev :Bool);
+  # Gets block of peak samples to buf. Note that the peak samples are interleaved, but in two or three blocks (maximums, then minimums, then extra). Return value has 20 bits of returned sample count, then 4 bits of output_mode (0xf00000), then a bit to signify whether extra_type was available (0x1000000). extra_type can be 115 ('s') for spectral information, which will return peak samples as integers with the low 15 bits frequency, next 14 bits tonality.
+  getMediaItemTakePeaks @659 (take :MediaItemTake, peakrate :Float64, starttime :Float64, numchannels :Int32, numsamplesperchannel :Int32, wantExtraType :Int32) -> (result :Int32, buf :List(Float64));
+  getMediaItemTakeByGUID @660 (project :ReaProject, guid :Text) -> (result :MediaItemTake);
+  # Get all MIDI lyrics on the track. Lyrics will be returned as one string with tabs between each word. flag&1: double tabs at the end of each measure and triple tabs when skipping measures, flag&2: each lyric is preceded by its beat position in the project (example with flag=2: "1.1.2\tLyric for measure 1 beat 2\t2.1.1\tLyric for measure 2 beat 1	"). See SetTrackMIDILyrics
+  getTrackMIDILyrics @661 (track :MediaTrack, flag :Int32) -> (result :Bool, buf :Data);
+  # returns true if the user selected a valid file, false if the user canceled the dialog. Superseded, see GetUserFileName.
+  getUserFileNameForRead @662 (title :Text, defext :Text) -> (result :Bool, filenameNeed4096 :Text);
+  # dest should be at least 64 chars long to be safe
+  guidToString @663 (g :Text) -> (destNeed64 :Text);
+  # Get all MIDI data. MIDI buffer is returned as a list of { int offset, char flag, int msglen, unsigned char msg[] }.
+  # offset: MIDI ticks from previous event
+  # flag: &1=selected &2=muted
+  # flag high 4 bits for CC shape: &16=linear, &32=slow start/end, &16|32=fast start, &64=fast end, &64|16=bezier
+  # msg: the MIDI message.
+  # A meta-event of type 0xF followed by 'CCBZ ' and 5 more bytes represents bezier curve data for the previous MIDI event: 1 byte for the bezier type (usually 0) and 4 bytes for the bezier tension as a float.
+  # For tick intervals longer than a 32 bit word can represent, zero-length meta events may be placed between valid events.
+  # See MIDI_SetAllEvts.
+  midiGetAllEvts @664 (take :MediaItemTake) -> (result :Bool, buf :Data);
+  # Get MIDI event properties.
+  midiGetEvt @665 (take :MediaItemTake, evtidx :Int32) -> (result :Bool, selected :Bool, muted :Bool, ppqpos :Float64, msg :Data);
+  # Gets a recent MIDI input event from the global history. idx=0 for the most recent event, which also latches to the latest MIDI event state (to get a more recent list, calling with idx=0 is necessary). idx=1 next most recent event, returns a non-zero sequence number for the event, or zero if no more events. tsOut will be set to the timestamp in samples relative to the current position (0 is current, -48000 is one second ago, etc). devIdxOut will have the low 16 bits set to the input device index, and 0x10000 will be set if device was enabled only for control. projPosOut will be set to project position in seconds if project was playing back at time of event, otherwise -1. Large SysEx events will not be included in this event list.
+  midiGetRecentInputEvent @666 (idx :Int32) -> (result :Int32, buf :Data, ts :Int32, devIdx :Int32, projPos :Float64, projLoopCnt :Int32);
+  # Get MIDI meta-event properties. Allowable types are -1:sysex (msg should not include bounding F0..F7), 1-14:MIDI text event types, 15=REAPER notation event. For all other meta-messages, type is returned as -2 and msg returned as all zeroes. See MIDI_GetEvt.
+  midiGetTextSysexEvt @667 (take :MediaItemTake, textsyxevtidx :Int32) -> (result :Bool, selected :Bool, muted :Bool, ppqpos :Float64, type :Int32, msg :Data);
+  mkpanstr @668 (pan :Float64) -> (strNeed64 :Text);
+  mkvolpanstr @669 (vol :Float64, pan :Float64) -> (strNeed64 :Text);
+  mkvolstr @670 (vol :Float64) -> (strNeed64 :Text);
+  # Gets block of peak samples to buf. Note that the peak samples are interleaved, but in two or three blocks (maximums, then minimums, then extra). Return value has 20 bits of returned sample count, then 4 bits of output_mode (0xf00000), then a bit to signify whether extra_type was available (0x1000000). extra_type can be 115 ('s') for spectral information, which will return peak samples as integers with the low 15 bits frequency, next 14 bits tonality.
+  pcmSourceGetPeaks @671 (src :PcmSource, peakrate :Float64, starttime :Float64, numchannels :Int32, numsamplesperchannel :Int32, wantExtraType :Int32) -> (result :Int32, buf :List(Float64));
 }

@@ -52,6 +52,14 @@ CHANGES_OWNER = {
     "PCM_Source_Destroy",
     "SetMediaItemTake_Source",
 }
+# What the declarations leave out, as their descriptions in the header tell it.
+# Arrays REAPER fills: (function, parameter) -> how many elements, in terms of the function's other parameters.
+ARRAYS = {
+    # Two or three blocks of samples, the third one when want_extra_type is given.
+    ("GetMediaItemTake_Peaks", "buf"): "numchannels * numsamplesperchannel * (want_extra_type ? 3 : 2)",
+    ("PCM_Source_GetPeaks", "buf"): "numchannels * numsamplesperchannel * (want_extra_type ? 3 : 2)",
+}
+MAX_ARRAY = 4 * 1024 * 1024  # elements
 OPTIONAL_STRUCTS = {"Int32": "OptionalInt32", "UInt32": "OptionalUInt32", "Bool": "OptionalBool", "Float64": "OptionalFloat64"}
 TEXT_BUFFER = 65536
 BIG_TEXT_BUFFER = 4 * 1024 * 1024
@@ -71,7 +79,8 @@ class Unsupported(Exception):
 class Param:
     """One parameter of the schema method or of its results, made from one or two C parameters."""
 
-    kind: str  # in, in_text, in_data, in_handle, in_optional, out, out_text, out_cstr, inout, inout_text
+    # in, in_text, in_data, in_guid, in_handle, in_optional, out, out_text, out_cstr, out_data, out_array, inout, inout_text
+    kind: str
     c_name: str
     name: str
     capnp_type: str
@@ -80,6 +89,7 @@ class Param:
     nullable: bool = False
     buffer: int = 0
     sized: bool = True  # whether the C function takes the buffer's size after it
+    count: str = ""  # of an out_array, in terms of C parameters
 
 
 @dataclass
@@ -100,7 +110,7 @@ class Function:
         return [p for p in self.params if p.kind.startswith(("in", "inout"))]
 
     def outputs(self):
-        return [p for p in self.params if p.kind in ("out", "out_text", "out_cstr", "inout", "inout_text")]
+        return [p for p in self.params if p.kind.startswith(("out", "inout"))]
 
 
 def split_params(text):
@@ -133,6 +143,7 @@ def classify(name, doc, ret, params_text):
 
     c_params = split_params(params_text)
     sizes = {n for t, n in c_params if t == "int" and n.endswith("_sz")}
+    function = fn.name
     i = 0
     while i < len(c_params):
         ctype, cname = c_params[i]
@@ -154,6 +165,17 @@ def classify(name, doc, ret, params_text):
         elif ctype == "const char**" and cname.endswith(("Out", "OutOptional")):
             # REAPER points the caller at a string it owns.
             fn.params.append(Param("out_cstr", cname, name, "Text"))
+        elif ctype == "const GUID*":
+            fn.params.append(Param("in_guid", cname, name, "Text"))
+        elif (function, cname) in ARRAYS:
+            capnp_type, cxx_type = SCALARS[ctype.rstrip("*")]
+            fn.params.append(Param("out_array", cname, name, f"List({capnp_type})", cxx_type, count=ARRAYS[function, cname]))
+        elif ctype == "char*" and nxt == ("int*", cname + "_sz"):
+            # REAPER takes the size of the buffer, and answers how much of it is used. It may hold any bytes.
+            fn.params.append(Param("out_data", cname, name, "Data", buffer=BIG_TEXT_BUFFER if "NeedBig" in cname else TEXT_BUFFER))
+            i += 1
+        elif ctype == "char*" and (need := re.search(r"Need(\d+)$", cname)):
+            fn.params.append(Param("out_text", cname, name, "Text", buffer=int(need[1]), sized=False))
         elif ctype == "char*" and cname.endswith("NeedBig") and nxt != ("int", cname + "_sz"):
             # GetSet*Info_String: read into, or written from, a buffer REAPER takes to be large.
             fn.params.append(Param("inout_text", cname, name, "Text", buffer=BIG_TEXT_BUFFER, sized=False))
@@ -255,6 +277,7 @@ def render_server(functions):
         "#include <optional>",
         "#include <string>",
         "#include <tuple>",
+        "#include <vector>",
         "",
         '#include "caller.hpp"',
         '#include "handles.hpp"',
@@ -309,6 +332,18 @@ def v(p):
     return "p_" + p.name
 
 
+def array_of(f, p):
+    """Makes the array REAPER fills, refusing sizes that no call means."""
+    known = {q.c_name: q for q in f.params if q.kind == "in"}
+    factors = [known[n] for n in dict.fromkeys(re.findall(r"[A-Za-z_]\w*", p.count))]
+    lines = [f'      KJ_REQUIRE({v(q)} >= 0 && {v(q)} <= {MAX_ARRAY}, "out of range", "{q.c_name}");' for q in factors]
+    count = re.sub(r"[A-Za-z_]\w*", lambda m: f"int64_t{{{v(known[m[0]])}}}", p.count)
+    lines.append(f"      const int64_t {v(p)}Count = {count};")
+    lines.append(f'      KJ_REQUIRE({v(p)}Count <= {MAX_ARRAY}, "too much for one call", "{f.name}");')
+    lines.append(f"      std::vector<{p.cxx_type}> {v(p)}({v(p)}Count);")
+    return lines
+
+
 def render_method(f):
     ctx = f"{cap(f.method)}Context"
     handles = [p for p in f.params if p.kind == "in_handle"]
@@ -335,7 +370,7 @@ def render_method(f):
                 o.append(f"    if (params.has{cap(p.name)}()) {v(p)} = std::string({getter});")
             else:
                 o.append(f"    std::string {v(p)}({getter});")
-        elif p.kind == "inout_text":
+        elif p.kind in ("inout_text", "in_guid"):
             o.append(f"    std::string {v(p)}({getter});")
         elif p.kind == "in_data":
             if p.nullable:
@@ -375,7 +410,20 @@ def render_method(f):
         elif p.kind == "out_text":
             body.append(f"      std::string {v(p)}({p.buffer}, '\\0');")
             args.append(f"{v(p)}.data()")
-            args.append(f"static_cast<int>({v(p)}.size())")
+            if p.sized:
+                args.append(f"static_cast<int>({v(p)}.size())")
+        elif p.kind == "in_guid":
+            body.append(f"      GUID {v(p)}Value{{}};")
+            body.append(f"      ::stringToGuid({v(p)}.c_str(), &{v(p)}Value);")
+            args.append(f"&{v(p)}Value")
+        elif p.kind == "out_data":
+            body.append(f"      std::string {v(p)}({p.buffer}, '\\0');")
+            body.append(f"      int {v(p)}Size = {p.buffer};")
+            args.append(f"{v(p)}.data()")
+            args.append(f"&{v(p)}Size")
+        elif p.kind == "out_array":
+            body += array_of(f, p)
+            args.append(f"{v(p)}.data()")
         elif p.kind == "inout_text":
             body.append(f"      {v(p)}.resize({p.buffer}, '\\0');")
             args.append(f"{v(p)}.data()")
@@ -418,6 +466,11 @@ def render_method(f):
     for p in f.outputs():
         if p.kind == "out_cstr":
             returned.append(f"std::string({v(p)} ? {v(p)} : \"\")")
+        elif p.kind == "out_data":
+            # The size is left as it was when the function fails.
+            returned.append(f"{v(p)}.substr(0, result && {v(p)}Size > 0 ? {v(p)}Size : 0)")
+        elif p.kind == "out_array":
+            returned.append(f"kj::mv({v(p)})")
         else:
             returned.append(f"std::string({v(p)}.c_str())" if p.kind.endswith("text") else v(p))
     body.append(f"      return std::make_tuple({', '.join(returned)});")
@@ -433,7 +486,7 @@ def render_method(f):
     if f.ret_kind != "void":
         results.append(("result", f.ret_kind, f.ret_capnp))
     for p in f.outputs():
-        results.append((p.name, "text" if p.kind.endswith("text") else "scalar", p.capnp_type))
+        results.append((p.name, {"out_data": "data", "out_array": "array"}.get(p.kind, "text" if p.kind.endswith("text") else "scalar"), p.capnp_type))
     if results:
         write.append("      auto results = context.getResults();")
     for i, (name, kind, capnp_type) in enumerate(results):
@@ -442,6 +495,11 @@ def render_method(f):
             write.append(f"      if ({value}) results.setResult(*{value});")
         elif kind == "handle":
             write.append(f"      if ({value}) results.setResult(resultHandle);")
+        elif kind == "data":
+            write.append(f"      results.set{cap(name)}(kj::StringPtr({value}.c_str(), {value}.size()).asBytes());")
+        elif kind == "array":
+            write.append(f"      auto {name} = results.init{cap(name)}({value}.size());")
+            write.append(f"      for (kj::uint i = 0; i < {name}.size(); ++i) {name}.set(i, {value}[i]);")
         else:
             write.append(f"      results.set{cap(name)}({value});")
 

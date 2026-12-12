@@ -26,8 +26,10 @@ lower camel case (`GetTrackName` becomes `getTrackName`); the naming rules are i
 
 - Parameters keep their order. Pointer parameters whose names end in `Out` become results, those
   ending in `InOut` become both, and those ending in `InOptional` become optional structs. A string
-  buffer and its `_sz` size become one `Text`, and a `const char*` with a `_sz` size one `Data`
-  (MIDI bytes). The return value is the result `result`.
+  buffer and its `_sz` size become one `Text`, and a `const char*` with a `_sz` size, or a buffer with
+  a pointer to its size, one `Data` (MIDI bytes). The return value is the result `result`.
+- What a declaration does not tell, such as how long an array is, is in the tables at the top of
+  `tools/generate.py`, taken from the function's description in the header.
 - Projects, tracks, items, takes and envelopes are capabilities. One refers to its object by GUID,
   since REAPER reuses the addresses of deleted objects: it never reaches another object, follows
   its own through undo and redo, and fails the call when the object no longer exists. Projects have

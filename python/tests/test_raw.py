@@ -2,7 +2,10 @@
 
 import asyncio
 import os
+import struct
+import wave
 
+import capnp
 import pytest
 
 from reabridge import raw
@@ -302,3 +305,80 @@ def test_connections_of_a_thread_overlap_in_any_order():
 
     asyncio.run(main())
     asyncio.run(main())
+
+
+async def midi_take(reaper):
+    await reaper.InsertTrackAtIndex(0, False)
+    track = await reaper.GetTrack(None, 0)
+    return await reaper.GetActiveTake(reaper.CreateNewMIDIItemInProj(track, 0.0, 4.0, False))
+
+
+def test_reads_midi_events_as_bytes():
+    async def test(reaper):
+        take = await midi_take(reaper)
+        await reaper.MIDI_InsertCC(take, False, True, 0.0, 0xB0, 2, 1, 0)  # a zero byte in the middle of things
+        await reaper.MIDI_InsertTextSysexEvt(take, True, False, 480.0, -1, bytes([0x7E, 0x00, 0x09, 0x01]))
+        assert await reaper.MIDI_GetEvt(take, 0) == (True, False, True, 0.0, bytes([0xB2, 1, 0]))
+        assert await reaper.MIDI_GetTextSysexEvt(take, 0) == (True, True, False, 480.0, -1, bytes([0x7E, 0x00, 0x09, 0x01]))
+        ok, *_, message = await reaper.MIDI_GetEvt(take, 1000)
+        assert not ok and message == b""
+
+        ok, events = await reaper.MIDI_GetAllEvts(take)
+        assert ok
+        offset, flag, length = struct.unpack_from("<ibi", events)
+        assert (offset, flag, events[9 : 9 + length]) == (0, 2, bytes([0xB2, 1, 0]))
+        await reaper.MIDI_DeleteCC(take, 0)
+        assert await reaper.MIDI_SetAllEvts(take, events)
+        assert await reaper.MIDI_GetAllEvts(take) == (True, events)
+
+    run(test)
+
+
+def test_finds_a_take_by_guid():
+    async def test(reaper):
+        take = await midi_take(reaper)
+        _, guid = await reaper.GetSetMediaItemTakeInfo_String(take, "GUID", "", False)
+        found = await reaper.GetMediaItemTakeByGUID(None, guid)
+        assert (await reaper.GetSetMediaItemTakeInfo_String(found, "GUID", "", False))[1] == guid
+        assert await reaper.GetMediaItemTakeByGUID(None, "{00000000-0000-0000-0000-000000000000}") is None
+
+    run(test)
+
+
+def steps(path):
+    """A file of two channels, silent for 1 second, then at 0.5 and -0.25 for another."""
+    with wave.open(str(path), "wb") as audio:
+        audio.setparams((2, 2, 8000, 0, "NONE", ""))
+        audio.writeframes(bytes(8000 * 4) + struct.pack("<hh", 16384, -8192) * 8000)
+
+
+async def insert(reaper, path):
+    await reaper.InsertTrackAtIndex(0, False)
+    track = await reaper.GetTrack(None, 0)
+    await reaper.SetOnlyTrackSelected(track)
+    await reaper.SetEditCurPos(0, False, False)
+    await reaper.InsertMedia(path, 0)
+    return track, await reaper.GetActiveTake(reaper.GetTrackMediaItem(track, 0))
+
+
+def test_reads_peaks(tmp_path, at_reaper):
+    steps(tmp_path / "steps.wav")
+
+    async def test(reaper):
+        _, take = await insert(reaper, at_reaper(tmp_path / "steps.wav"))
+        source = await reaper.GetMediaItemTake_Source(take)
+        if await reaper.PCM_Source_BuildPeaks(source, 0):
+            while await reaper.PCM_Source_BuildPeaks(source, 1):
+                pass
+            await reaper.PCM_Source_BuildPeaks(source, 2)
+        answer, peaks = await reaper.PCM_Source_GetPeaks(source, 10.0, 1.2, 2, 5, 0)
+        assert answer & 0xFFFFF == 5 and len(peaks) == 2 * 5 * 2
+        assert peaks[:2] == pytest.approx([0.5, -0.25], abs=0.01)  # the first maximum of both channels
+        _, with_extra = await reaper.GetMediaItemTake_Peaks(take, 10.0, 0.0, 2, 5, 115)
+        assert len(with_extra) == 2 * 5 * 3
+
+        for channels, samples in ((2, -1), (-2, -5), (2, 2**31 - 1), (2**22, 2**22)):
+            with pytest.raises(capnp.KjException, match="out of range|too much"):
+                await reaper.PCM_Source_GetPeaks(source, 10.0, 0.0, channels, samples, 0)
+
+    run(test)
