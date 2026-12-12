@@ -24,6 +24,7 @@ ATTEMPTS = 5
 
 # What REAPER calls the states of effects: those of VST, and those of CLAP ones.
 STATE_KEYS = ("vst_chunk", "clap_chunk")
+SOUND = 0.2  # seconds of sound processing in which effects take their states
 MAX_STATE = 4 * 1024 * 1024 - 1  # characters the plug-in has room for
 
 # Makes calls in a batch, given the project it is for.
@@ -303,7 +304,23 @@ class Project:
 
     async def _step(self, record: Record) -> str | None:
         name, done = await self._read(record)
+        if done:
+            await self._process_sound()
         return name if done else None
+
+    async def _process_sound(self) -> None:
+        """Lets effects that take a state only when they process sound take what they were given.
+
+        REAPER closes the audio device while it is in the background, if so set, and then they
+        would go on giving the state from before. Without a device there is nothing to do.
+        """
+        if await self._raw.Audio_IsRunning():
+            return
+        await self._raw.Audio_Init()
+        if await self._raw.Audio_IsRunning():
+            await asyncio.sleep(SOUND)
+            if not await self._raw.GetPlayState():
+                await self._raw.Audio_Quit()
 
     async def render(self, path: str | os.PathLike[str]) -> None:
         """Renders the whole project through the master track to a new 24-bit WAV file.

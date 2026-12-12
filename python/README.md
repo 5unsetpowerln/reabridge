@@ -57,8 +57,9 @@ program can open the file itself. `project.master()` is the master track.
 parameters, and `edit.set_state()` puts them back, or into another effect of the same kind. A program
 that understands the bytes can change them with `edit.change_state()`. The effect has taken the state
 when the edit is done. Some take one only when they next process sound; those that process none at that
-moment, such as with the audio device closed, are loaded again, which closes their windows. After
-`undo()`, `state()` of such an effect may give the old state until then.
+moment, such as with the audio device closed, are loaded again, which closes their windows. `undo()`
+and `redo()` open a closed audio device for a moment for the same reason. Where REAPER has none, such
+an effect gives the state from before until the project is next played or rendered.
 
 `connect(path)` opens the project in a new tab unless it is open already, and `connect()` takes the
 one in front. Several can be open at once. Paths are absolute, on the machine REAPER runs on.
