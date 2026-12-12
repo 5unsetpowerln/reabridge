@@ -41,8 +41,9 @@ Avoid functions that open a dialog in one: REAPER does other work while it is op
 that cannot leave a project half changed, and `reabridge.raw` calls REAPER's API by its C names
 (`await reaper.GetTrackName(track)`). See `python/README.md`.
 
-The plug-in listens on `127.0.0.1:47800`, or on the address in the environment variable
-`REABRIDGE_LISTEN` when REAPER starts.
+The plug-in listens on port 47800 of every network interface (`0.0.0.0:47800`), without
+authentication, so whoever can reach the port can control REAPER. To listen elsewhere, set the
+environment variable `REABRIDGE_LISTEN` (such as `127.0.0.1:47800`) before REAPER starts.
 
 ## Development
 

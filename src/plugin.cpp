@@ -13,7 +13,7 @@
 
 namespace {
 
-constexpr const char *default_address = "127.0.0.1:47800";
+constexpr const char *default_address = "0.0.0.0:47800";
 
 struct Bridge {
     explicit Bridge(REAPER_PLUGIN_HINSTANCE instance, const char *address)
