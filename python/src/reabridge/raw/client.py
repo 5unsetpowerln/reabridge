@@ -165,21 +165,23 @@ class Reaper:
 class Batch:
     """Calls that run together, with nothing the user or another client does in between.
 
-    Calls on attempt and require are recorded in order, and skipped once one has failed. require
-    also fails the batch when a function returns False, None or a negative number. Calls on cleanup
-    run in any case after those, and calls on recovery last and only if the batch failed. Their
-    answers arrive once run() has been called, so do not await them before.
+    Calls on check run first, and change nothing: when one fails, nothing else runs. Then calls on
+    attempt and require run in order until one fails. require also fails when a function returns
+    False, None or a negative number. Calls on cleanup run after those in any case, and calls on
+    recovery last and only if one failed. Their answers arrive once run() has been called, so do
+    not await them before.
     """
 
     def __init__(self, client: Any, recorders: Any):
         self._client = client
+        self.check = Reaper(recorders.check)
         self.attempt = Reaper(recorders.attempt)
         self.require = Reaper(recorders.require)
         self.cleanup = Reaper(recorders.cleanup)
         self.recovery = Reaper(recorders.recovery)
 
     async def expect(self, text: str | None) -> Reaper:
-        """Like attempt, but a call on it fails the batch unless the first text it answers is this.
+        """Like check, but a call on it fails the batch unless the first text it answers is this.
 
         None expects no text. Checks that what was read before making the batch still holds.
         """

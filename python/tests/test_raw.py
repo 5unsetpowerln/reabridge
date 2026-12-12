@@ -250,13 +250,21 @@ def test_a_batch_fails_when_what_was_read_has_changed():
 
         async def delete_second(expected_guid):
             batch = await reaper.batch()
+            batch.attempt.Undo_BeginBlock2(None)
+            batch.cleanup.Undo_EndBlock2(None, "delete an effect", -1)
+            batch.recovery.Undo_DoUndo2(None)
             (await batch.expect(None)).TrackFX_GetFXGUID(track, 2)
             (await batch.expect(expected_guid)).TrackFX_GetFXGUID(track, 1)
             batch.require.TrackFX_Delete(track, 1)
             await batch.run()
 
+        last_step = await reaper.Undo_CanUndo2(None)
+        # A change that is in no step of the undo history yet, which undoing the next would undo.
+        await reaper.GetSetMediaTrackInfo_String(track, "P_NAME", "unrecorded", True)
         with pytest.raises(Exception, match="what was read earlier has changed"):
             await delete_second(equalizer)
+        assert (await reaper.GetTrackName(track))[1] == "unrecorded"
+        assert await reaper.Undo_CanUndo2(None) == last_step
         assert await reaper.TrackFX_GetCount(track) == 2
         await delete_second(compressor)
         assert await reaper.TrackFX_GetFXGUID(track, 0) == equalizer

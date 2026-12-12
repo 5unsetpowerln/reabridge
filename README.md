@@ -31,8 +31,9 @@ passed to further calls before the answer arrives (promise pipelining).
 REAPER does other work between calls, so the user or another client may act there, and a client
 may vanish halfway. `Bridge.batch` makes a batch instead: it records calls made on ordinary
 `Reaper` capabilities and runs them in one go, or not at all when the client goes away first. A
-batch stops at its first failure, can check first that what the client read still holds, and has calls that clean up in any case and calls that recover
-from a failure. Avoid functions that open a dialog in one: REAPER does other work while it is open.
+batch can first check that what the client read still holds, and does nothing otherwise. It stops at
+its first failure, and has calls that clean up in any case and calls that recover from a failure.
+Avoid functions that open a dialog in one: REAPER does other work while it is open.
 
 ## Clients
 

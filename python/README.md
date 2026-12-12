@@ -40,4 +40,4 @@ asyncio.run(main())
   await batch.run()
   ```
 
-  See `raw.Batch` for `attempt`, `require`, `cleanup` and `recovery`.
+  See `raw.Batch` for `check`, `expect`, `attempt`, `require`, `cleanup` and `recovery`.

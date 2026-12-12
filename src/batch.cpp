@@ -16,6 +16,7 @@ struct Recording {
         Job job; // empty when the call could not be prepared
     };
 
+    std::deque<Step> checks;
     std::deque<Step> calls;
     std::deque<Step> cleanup;
     std::deque<Step> recovery;
@@ -50,13 +51,34 @@ kj::Maybe<kj::Exception> run_step(Recording::Step &step) {
     return failure;
 }
 
-void skip_step(Recording::Step &step, const kj::Exception &reason) {
-    if (step.job)
-        step.job(reason);
+void skip_all(std::deque<Recording::Step> &steps, const char *why) {
+    for (auto &step : steps)
+        if (step.job)
+            step.job(KJ_EXCEPTION(FAILED, why));
+}
+
+// Runs steps until one fails, and skips the others.
+kj::Maybe<kj::Exception> run_until_failure(std::deque<Recording::Step> &steps) {
+    kj::Maybe<kj::Exception> failure;
+    for (auto &step : steps) {
+        if (failure == nullptr)
+            failure = run_step(step);
+        else if (step.job)
+            step.job(KJ_EXCEPTION(FAILED, "skipped, as an earlier call of the "
+                                          "batch failed"));
+    }
+    return failure;
 }
 
 void Recording::run() {
-    kj::Maybe<kj::Exception> failure;
+    auto unmet = run_until_failure(checks);
+    KJ_IF_MAYBE (e, unmet) {
+        for (auto *steps : {&calls, &cleanup, &recovery})
+            skip_all(*steps, "skipped, as a check of the batch failed");
+        kj::throwFatalException(kj::mv(*e));
+    }
+
+    auto failure = run_until_failure(calls);
     auto run_all = [&](std::deque<Step> &steps) {
         for (auto &step : steps) {
             auto failed = run_step(step);
@@ -64,19 +86,9 @@ void Recording::run() {
                 failure = kj::mv(failed);
         }
     };
-
-    for (auto &step : calls) {
-        if (failure == nullptr)
-            failure = run_step(step);
-        else
-            skip_step(step, KJ_EXCEPTION(FAILED, "skipped, as an earlier call "
-                                                 "of the batch failed"));
-    }
     run_all(cleanup);
     if (failure == nullptr) {
-        for (auto &step : recovery)
-            skip_step(step,
-                      KJ_EXCEPTION(FAILED, "not run, as the batch succeeded"));
+        skip_all(recovery, "not run, as the batch succeeded");
         return;
     }
     run_all(recovery);
@@ -146,6 +158,7 @@ class BatchServer final : public rpc::Batch::Server {
   protected:
     kj::Promise<void> calls(CallsContext context) override {
         auto results = context.getResults();
+        results.setCheck(record(&Recording::checks, {}));
         results.setAttempt(record(&Recording::calls, {}));
         results.setRequire(record(&Recording::calls, {.success = true}));
         results.setCleanup(record(&Recording::cleanup, {}));
@@ -159,7 +172,7 @@ class BatchServer final : public rpc::Batch::Server {
         if (params.hasText())
             text = std::string(params.getText());
         context.getResults().setReaper(
-            record(&Recording::calls, {.text = std::move(text)}));
+            record(&Recording::checks, {.text = std::move(text)}));
         return kj::READY_NOW;
     }
 
