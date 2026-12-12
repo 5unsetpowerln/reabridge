@@ -4,6 +4,19 @@ A REAPER extension plug-in that exposes REAPER's API to other processes over
 [Cap'n Proto RPC](https://capnproto.org/rpc.html). The entry point is `schema/bridge.capnp`, and
 REAPER's functions are in `schema/reaper.capnp`.
 
+## Installation
+
+Build the plug-in (see Development), copy it into the `UserPlugins` folder of REAPER's resource
+directory, and restart REAPER.
+
+| REAPER for | File | Folder |
+|---|---|---|
+| Windows | `build/windows/reaper_reabridge.dll` | `%APPDATA%\REAPER\UserPlugins` |
+| Linux | `build/reaper_reabridge.so` | `~/.config/REAPER/UserPlugins` |
+
+A portable REAPER has its resource directory elsewhere; the action "Show REAPER resource path in
+explorer" opens it.
+
 ## The interface
 
 `tools/generate.py` generates `schema/reaper.capnp`, and the C++ server behind it, from the REAPER
