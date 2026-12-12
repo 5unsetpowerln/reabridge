@@ -21,6 +21,7 @@ from .values import (
     check_text,
     check_volume,
     error_from,
+    is_outdated,
 )
 
 NoteChange = Callable[[list[Note]], Iterable[Note]]
@@ -159,9 +160,8 @@ class Edit:
                 state = await item.read()
                 begin = state.start if start is None else start
                 end = begin + (state.length if length is None else length)
-                project = self._project._handle
                 begin_time, end_time = await self._project._read(
-                    lambda r: [r.TimeMap2_QNToTime(project, begin), r.TimeMap2_QNToTime(project, end)]
+                    lambda r, project: [r.TimeMap2_QNToTime(project, begin), r.TimeMap2_QNToTime(project, end)]
                 )
                 r.require.SetMediaItemInfo_Value(handle, "D_POSITION", begin_time)
                 r.require.SetMediaItemInfo_Value(handle, "D_LENGTH", end_time - begin_time)
@@ -276,7 +276,7 @@ class Edit:
 
     async def _commit(self) -> None:
         for attempt in range(ATTEMPTS):
-            recorder = _Recorder(self._project, await self._project._raw.batch())
+            recorder = _Recorder(self._project, *await self._project._batch())
             recorder.begin(self._name)
             try:
                 for change in self._changes:
@@ -306,8 +306,9 @@ class _Recorder:
     and that what the edit uses still exists.
     """
 
-    def __init__(self, project: Project, batch: raw.Batch):
+    def __init__(self, project: Project, batch: raw.Batch, handle: raw.Call):
         self._project = project
+        self._project_handle = handle
         self._batch = batch
         self.check = batch.check
         self.attempt = batch.attempt
@@ -321,7 +322,7 @@ class _Recorder:
         self._explanations: list[tuple[raw.Call, Exception]] = []
 
     def begin(self, name: str) -> None:
-        handle = self._project._handle
+        handle = self._project_handle
         self.attempt.Undo_BeginBlock2(handle)
         self._batch.cleanup.TrackList_AdjustWindows(False)
         self._batch.cleanup.UpdateArrange()
@@ -338,7 +339,7 @@ class _Recorder:
                 except capnp.KjException as answer:
                     if "REAPER reported a failure" in str(answer):
                         raise explanation from None
-            if "what was read earlier has changed" in str(e):
+            if is_outdated(e):
                 raise _Conflict from None
             raise
         for what, handle, guid in self._created:
@@ -367,15 +368,15 @@ class _Recorder:
         if self._tracks is None:
             self._tracks = await self._project.tracks()
             for i, known in enumerate(self._tracks):
-                there = self.check.GetTrack(self._project._handle, i)
+                there = self.check.GetTrack(self._project_handle, i)
                 (await self._batch.expect(known._guid)).GetTrackGUID(there)
         index = len(self._tracks)
         if after is not None:
             if after not in self._tracks:
                 raise Error("the track to add one after no longer exists")
             index = self._tracks.index(after) + 1
-        self.require.InsertTrackInProject(self._project._handle, index, 0)
-        handle = self.require.GetTrack(self._project._handle, index)
+        self.require.InsertTrackInProject(self._project_handle, index, 0)
+        handle = self.require.GetTrack(self._project_handle, index)
         self.created(track, handle, self.attempt.GetTrackGUID(handle))
         self._tracks.insert(index, track)
 
@@ -467,14 +468,10 @@ class _Recorder:
 
     async def set_tempo(self, tempo: Tempo) -> None:
         self.tempo_set = True
-        r, handle = self._project._raw, self._project._handle
-        at_start = -1  # adds a marker
-        if await r.CountTempoTimeSigMarkers(handle):
-            _, time, *_ = await r.GetTempoTimeSigMarker(handle, 0)
-            if time <= 0.0:
-                at_start = 0
+        ((exists, time, *_),) = await self._project._read(lambda r, project: [r.GetTempoTimeSigMarker(project, 0)])
+        at_start = 0 if exists and time <= 0.0 else -1  # -1 adds a marker
         self.require.SetTempoTimeSigMarker(
-            handle, at_start, 0.0, -1, -1.0, tempo.bpm, tempo.numerator, tempo.denominator, False
+            self._project_handle, at_start, 0.0, -1, -1.0, tempo.bpm, tempo.numerator, tempo.denominator, False
         )
 
 

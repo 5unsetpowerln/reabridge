@@ -10,7 +10,7 @@ import reabridge
 from reabridge import Note, Tempo
 
 async def main():
-    async with reabridge.connect() as project:  # 127.0.0.1:47800
+    async with reabridge.connect("/songs/melody/melody.rpp", create=True) as project:
         async with project.edit("add a melody") as edit:
             edit.set_tempo(Tempo(96))
             track = edit.add_track("melody")
@@ -23,7 +23,8 @@ async def main():
 
         for track in await project.tracks():
             print(await track.read(), await track.items(), await track.effects())
-        await project.render("/tmp/melody.wav")
+        await project.save()
+        await project.render("/songs/melody/melody.wav")
 
 asyncio.run(main())
 ```
@@ -35,6 +36,9 @@ What REAPER's window keeps the user from getting wrong, this package keeps progr
   dies. Nothing the user does in REAPER comes in between.
 - **Objects stand for what they are, not where they are.** A `Track`, `Item` or `Effect` stays the
   same one when others are added, moved, undone or redone. Using a deleted one raises `Error`.
+- **A project is its file.** It is found by its path at every step, so it does not matter which tab
+  is in front, and another file opened in its tab is never touched. Saving to a new path and
+  rendering refuse to overwrite a file.
 - **Values are checked when they are made.** There is no `Note` with pitch 128.
 - **Changes made elsewhere are not overwritten unseen.** `change_notes` gives the notes as they are
   when the edit is done, and starts over if they change at that moment.
@@ -46,7 +50,12 @@ Times and lengths are in quarter notes. Reading gives values of one moment (`awa
 read again to see later changes. The docstrings of `Project`, `Track`, `MidiItem`, `Effect` and
 `Edit` say the rest.
 
-Limits: `connect` takes the project whose tab is active. The parameters of an effect can be set only
+`connect(path)` opens the project in a new tab unless it is open already, and `connect()` takes the
+one in front. Several can be open at once. Paths are absolute, on the machine REAPER runs on.
+
+Limits: when REAPER shows an error, such as for a file that is not a project or cannot be written,
+the call waits until someone closes it. Rendering puts the project in front meanwhile. After a
+project was closed and opened again, read its tracks again. The parameters of an effect can be set only
 in an edit after the one that adds it. When an edit fails after it has begun, undoing it also
 undoes changes that REAPER had not put into its undo history yet. An edit holds up REAPER's window
 while it runs, for several seconds with 10000 notes.

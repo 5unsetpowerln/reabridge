@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
+import os
 from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
@@ -12,14 +13,17 @@ from typing import TYPE_CHECKING, Any
 
 import capnp
 
-from . import raw
-from .values import SILENCE, EffectParameter, Error, ItemState, Note, Tempo, TrackState, error_from
+from . import files, raw
+from .values import SILENCE, EffectParameter, Error, ItemState, Note, Tempo, TrackState, error_from, is_outdated
 
 if TYPE_CHECKING:
     from .edit import Edit
 
 # How often to start over when the project changes while it is being read or edited.
 ATTEMPTS = 5
+
+# Makes calls in a batch, given the project it is for.
+Record = Callable[[raw.Reaper, raw.Call], list[raw.Call]]
 
 
 class _Object:
@@ -51,7 +55,7 @@ class Track(_Object):
     async def read(self) -> TrackState:
         track = self._existing()
 
-        def record(r: raw.Reaper) -> list[raw.Call]:
+        def record(r: raw.Reaper, _: raw.Call) -> list[raw.Call]:
             values = [r.GetMediaTrackInfo_Value(track, key) for key in ("D_VOL", "D_PAN", "B_MUTE", "I_SOLO")]
             return [r.GetSetMediaTrackInfo_String(track, "P_NAME", "", False), *values]
 
@@ -62,8 +66,8 @@ class Track(_Object):
         """The items on the track from first to last. Those holding notes are MidiItems."""
         track = self._existing()
         found = await self._project._read_list(
-            lambda r: r.CountTrackMediaItems(track),
-            lambda r, i: r.GetTrackMediaItem(track, i),
+            lambda r, _: r.CountTrackMediaItems(track),
+            lambda r, _, i: r.GetTrackMediaItem(track, i),
             lambda r, item: r.GetSetMediaItemInfo_String(item, "GUID", "", False),
         )
         return [
@@ -84,11 +88,10 @@ class Item(_Object):
 
         async def read() -> ItemState:
             position, length, muted = await self._project._read(
-                lambda r: [r.GetMediaItemInfo_Value(item, key) for key in ("D_POSITION", "D_LENGTH", "B_MUTE")]
+                lambda r, _: [r.GetMediaItemInfo_Value(item, key) for key in ("D_POSITION", "D_LENGTH", "B_MUTE")]
             )
-            project = self._project._handle
             start, end = await self._project._read(
-                lambda r: [r.TimeMap2_timeToQN(project, position), r.TimeMap2_timeToQN(project, position + length)]
+                lambda r, project: [r.TimeMap2_timeToQN(project, position), r.TimeMap2_timeToQN(project, position + length)]
             )
             name = ""
             if await r.CountTakes(item):
@@ -158,7 +161,7 @@ class Effect:
             if self._guid not in guids:
                 raise Error("the effect no longer exists")
             index = guids.index(self._guid)
-            batch = await self.track._project._raw.batch()
+            batch, _ = await self.track._project._batch()
             (await batch.expect(self._guid)).TrackFX_GetFXGUID(track, index)
             calls = record(batch.attempt, index)
             await batch.run()
@@ -168,11 +171,35 @@ class Effect:
 
 
 class Project:
-    """A project open in REAPER."""
+    """A project open in REAPER.
 
-    def __init__(self, connection: raw.Connection, handle: raw.Handle):
+    It stands for the project's file, whichever tab that is open in or in front, and using it once
+    the file is closed is an error.
+    """
+
+    def __init__(self, connection: raw.Connection, path: str | None, unsaved: raw.Handle | None = None):
         self._raw = connection
-        self._handle = handle
+        self._path = path
+        self._unsaved = unsaved  # the project itself, while there is no path to know it by
+
+    @property
+    def path(self) -> str | None:
+        """Where the project is saved, or None before it has been saved for the first time."""
+        return self._path
+
+    async def save(self, path: str | os.PathLike[str] | None = None) -> None:
+        """Saves the project to its file.
+
+        With a path, saves it to that new file instead, which is the project's file from then on.
+        It is an absolute path that ends in .rpp on the machine REAPER runs on, and missing
+        directories are made. When REAPER cannot write the file it shows an error, and this waits
+        until someone closes it.
+        """
+        if path is None and self._path is None:
+            raise ValueError("the project has no file yet: give a path to save it to")
+        target = self._path if path is None else files.check_path(path, ".rpp")
+        await _translate(files.save(self, target))
+        self._path, self._unsaved = target, None
 
     def edit(self, name: str) -> Edit:
         """Starts an edit, whose name the user sees in the undo history. Use it with async with."""
@@ -183,30 +210,30 @@ class Project:
     async def tracks(self) -> list[Track]:
         """The tracks from top to bottom, without the master track."""
         found = await self._read_list(
-            lambda r: r.CountTracks(self._handle),
-            lambda r, i: r.GetTrack(self._handle, i),
+            lambda r, project: r.CountTracks(project),
+            lambda r, project, i: r.GetTrack(project, i),
             lambda r, track: r.GetTrackGUID(track),
         )
         return [Track(self, handle, guid) for handle, guid in found]
 
     async def tempo(self) -> Tempo:
         """The tempo and time signature at the start of the project."""
-        ((numerator, denominator, bpm),) = await self._read(lambda r: [r.TimeMap_GetTimeSigAtTime(self._handle, 0.0)])
+        ((numerator, denominator, bpm),) = await self._read(lambda r, project: [r.TimeMap_GetTimeSigAtTime(project, 0.0)])
         return Tempo(bpm, numerator, denominator)
 
     async def undo(self) -> str | None:
         """Undoes the last step of the undo history, whoever made it, and returns its name."""
-        return await self._step(lambda r: [r.Undo_CanUndo2(self._handle), r.Undo_DoUndo2(self._handle)])
+        return await self._step(lambda r, project: [r.Undo_CanUndo2(project), r.Undo_DoUndo2(project)])
 
     async def redo(self) -> str | None:
         """Redoes the step undone last, and returns its name."""
-        return await self._step(lambda r: [r.Undo_CanRedo2(self._handle), r.Undo_DoRedo2(self._handle)])
+        return await self._step(lambda r, project: [r.Undo_CanRedo2(project), r.Undo_DoRedo2(project)])
 
-    async def _step(self, record: Callable[[raw.Reaper], list[raw.Call]]) -> str | None:
+    async def _step(self, record: Record) -> str | None:
         name, done = await self._read(record)
         return name if done else None
 
-    async def render(self, path: str) -> None:
+    async def render(self, path: str | os.PathLike[str]) -> None:
         """Renders the whole project through the master track to a new 24-bit WAV file.
 
         path is an absolute path on the machine REAPER runs on, where no file exists yet.
@@ -216,30 +243,54 @@ class Project:
 
         await _translate(render(self, path))
 
-    async def _read(self, record: Callable[[raw.Reaper], list[raw.Call]]) -> list[Any]:
+    async def _batch(self) -> tuple[raw.Batch, raw.Call]:
+        """A batch, and the project to use in it.
+
+        A tab may get another file, and a file another tab, at any time. So the batch takes the
+        project from the tab that is to hold the file, and does nothing when it holds another.
+        """
+        if self._path is None:
+            batch = await self._raw.batch()
+            (await batch.expect("")).GetProjectName(self._unsaved)
+            return batch, self._unsaved
+        tab = await files.find_tab(self._raw, self._path)
+        if tab is None:
+            raise Error(f"{self._path} is no longer open in REAPER")
+        index, name = tab
+        batch = await self._raw.batch()
+        return batch, (await batch.expect(name)).EnumProjects(index)
+
+    async def _read(self, record: Record) -> list[Any]:
         """The answers to the calls record makes, all from the same moment."""
 
         async def read() -> list[Any]:
-            batch = await self._raw.batch()
-            calls = record(batch.attempt)
-            await batch.run()
-            return [await call for call in calls]
+            for _ in range(ATTEMPTS):
+                batch, project = await self._batch()
+                calls = record(batch.attempt, project)
+                try:
+                    await batch.run()
+                except capnp.KjException as e:
+                    if not is_outdated(e):
+                        raise
+                else:
+                    return [await call for call in calls]
+            raise Error("the project is not the one it was, or its tabs kept changing")
 
         return await _translate(read())
 
     async def _read_list(
         self,
-        count: Callable[[raw.Reaper], raw.Call],
-        get: Callable[[raw.Reaper, int], raw.Call],
+        count: Callable[[raw.Reaper, raw.Call], raw.Call],
+        get: Callable[[raw.Reaper, raw.Call, int], raw.Call],
         identify: Callable[[raw.Reaper, raw.Call], raw.Call],
     ) -> list[tuple[raw.Handle, Any]]:
         """Every object of a list REAPER serves by index, all from the same moment."""
 
         async def attempt() -> list[tuple[raw.Handle, Any]]:
-            expected = await count(self._raw)
-            batch = await self._raw.batch()
-            counted = count(batch.attempt)
-            handles = [get(batch.require, i) for i in range(expected)]
+            (expected,) = await self._read(lambda r, project: [count(r, project)])
+            batch, project = await self._batch()
+            counted = count(batch.attempt, project)
+            handles = [get(batch.require, project, i) for i in range(expected)]
             identities = [identify(batch.attempt, handle) for handle in handles]
             await batch.run()
             if await counted != expected:
@@ -251,7 +302,7 @@ class Project:
     async def _effect_guids(self, track: raw.Handle) -> list[str]:
         async def attempt() -> list[str]:
             count = await self._raw.TrackFX_GetCount(track)
-            *guids, end = await self._read(lambda r: [r.TrackFX_GetFXGUID(track, i) for i in range(count + 1)])
+            *guids, end = await self._read(lambda r, _: [r.TrackFX_GetFXGUID(track, i) for i in range(count + 1)])
             if None in guids or end is not None:
                 raise _Changed
             return guids
@@ -281,10 +332,10 @@ async def read_notes(item: MidiItem) -> ItemNotes:
         if take is None:
             raise Error("the item no longer holds notes")
         position = await project._raw.GetMediaItemInfo_Value(handle, "D_POSITION")
-        start = await project._raw.TimeMap2_timeToQN(project._handle, position)
+        (start,) = await project._read(lambda r, project: [r.TimeMap2_timeToQN(project, position)])
         _, count, _, _ = await project._raw.MIDI_CountEvts(take)
 
-        def record(r: raw.Reaper) -> list[raw.Call]:
+        def record(r: raw.Reaper, _: raw.Call) -> list[raw.Call]:
             return [
                 r.GetMediaItemInfo_Value(handle, "D_POSITION"),
                 r.MIDI_CountEvts(take),
@@ -351,8 +402,30 @@ async def _translate(awaitable: Any) -> Any:
 
 
 @contextlib.asynccontextmanager
-async def connect(host: str = raw.client.DEFAULT_HOST, port: int = raw.client.DEFAULT_PORT) -> AsyncIterator[Project]:
-    """Connects to REAPER, and gives the project whose tab is active at that moment."""
+async def connect(
+    path: str | os.PathLike[str] | None = None,
+    *,
+    create: bool = False,
+    host: str = raw.client.DEFAULT_HOST,
+    port: int = raw.client.DEFAULT_PORT,
+) -> AsyncIterator[Project]:
+    """Connects to REAPER, and gives the project saved at path.
+
+    path is an absolute path that ends in .rpp on the machine REAPER runs on. The project is opened
+    in a new tab unless it is open already. With create, a file that does not exist is made, along
+    with its directory. When the file is not a project REAPER shows an error, and this waits until
+    someone closes it.
+
+    Without path, gives the project whose tab is in front at that moment.
+    """
+    if path is not None:
+        path = files.check_path(path, ".rpp")
+    elif create:
+        raise ValueError("give the path of the project to create")
     async with raw.connect(host, port) as connection:
-        handle, _ = await connection.EnumProjects(-1)
-        yield Project(connection, handle)
+        if path is None:
+            handle, name = await connection.EnumProjects(-1)
+            yield Project(connection, name or None, handle)
+        else:
+            await _translate(files.open_file(connection, path, create))
+            yield Project(connection, path)

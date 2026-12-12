@@ -1,10 +1,11 @@
 """Work on REAPER projects from Python through the reabridge plug-in.
 
-    async with reabridge.connect() as project:
+    async with reabridge.connect("/songs/melody/melody.rpp", create=True) as project:
         async with project.edit("add a melody") as edit:
             track = edit.add_track("melody")
             edit.add_effect(track, "ReaSynth")
             edit.add_midi_item(track, start=0, length=4, notes=[Note(0, 1, 60), Note(1, 1, 64)])
+        await project.save()
 
 A project changes only through edits, and each edit is one step of REAPER's undo history: it
 happens as a whole or not at all. Objects stand for the same track, item or effect however the

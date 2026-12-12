@@ -17,7 +17,14 @@ class Error(Exception):
 def error_from(exception: capnp.KjException) -> Error:
     """The plug-in's own words, without what Cap'n Proto adds around them."""
     message = str(exception).partition("\nstack:")[0]
+    if "disconnected: " in message:
+        return Error("the connection to REAPER is closed")
     return Error(message.rpartition("remote exception: ")[2])
+
+
+def is_outdated(exception: capnp.KjException) -> bool:
+    """Whether a batch did nothing because an expectation of it was not met."""
+    return "what was read earlier has changed" in str(exception)
 
 
 def check_number(name: str, value: float, low: float, high: float = math.inf) -> float:

@@ -20,7 +20,7 @@ def run(test):
     """Runs test(project) on a project without tracks or tempo markers."""
 
     async def main():
-        async with reabridge.connect(HOST, PORT) as project:
+        async with reabridge.connect(host=HOST, port=PORT) as project:
             r = project._raw
             await r.Undo_BeginBlock2(None)  # undoing the first step of a test must not undo this
             for i in reversed(range(await r.CountTracks(None))):
@@ -305,6 +305,140 @@ def test_rejects_bad_changes_at_once():
         assert await names(project) == ["melody"]
 
     run(test)
+
+
+def connect(path, **options):
+    return reabridge.connect(path, host=HOST, port=PORT, **options)
+
+
+async def replace_the_file_of_its_tab(project, path):
+    """Opens another file in the tab of the project, as File > Open does."""
+    index, _ = await reabridge.files.find_tab(project._raw, project.path)
+    await project._raw.SelectProjectInstance(project._raw.EnumProjects(index))
+    await project._raw.Main_openProject(f"noprompt:{path}")
+
+
+async def close_tab(project):
+    index, _ = await reabridge.files.find_tab(project._raw, project.path)
+    await project._raw.SelectProjectInstance(project._raw.EnumProjects(index))
+    await project._raw.Main_OnCommand(40860, 0)
+
+
+def test_works_on_the_project_of_a_path_whatever_is_in_front(tmp_path):
+    a_path, b_path = tmp_path / "a" / "song.rpp", tmp_path / "b" / "song.rpp"
+
+    async def main():
+        with pytest.raises(Error, match="does not exist"):
+            async with connect(a_path):
+                pass
+        async with connect(a_path, create=True) as a:
+            assert a.path == str(a_path) and a_path.exists()
+            track, item = await add_melody(a)
+            async with a.edit("add a synth") as edit:
+                edit.add_effect(track, "ReaSynth")
+            async with connect(b_path, create=True) as b:  # now in front
+                async with b.edit("add") as edit:
+                    edit.add_track("of b")
+                async with a.edit("change a") as edit:
+                    edit.set_tempo(Tempo(60))
+                    edit.add_track("of a")
+                    edit.change_notes(item, lambda notes: notes[:1])
+                assert await names(a) == ["melody", "of a"]
+                assert await names(b) == ["of b"]
+                assert (round((await a.tempo()).bpm), round((await b.tempo()).bpm)) == (60, 120)
+                await a.save()
+                assert "of a" in a_path.read_text() and "of b" not in b_path.read_text()
+                assert (await a._raw.EnumProjects(-1))[1] == str(b_path)
+                await a.render(tmp_path / "new" / "a.wav")
+                assert (await a._raw.EnumProjects(-1))[1] == str(b_path)
+                with wave.open(str(tmp_path / "new" / "a.wav")) as audio:
+                    assert audio.getnframes() / audio.getframerate() == pytest.approx(12 + 1, abs=0.1)
+                    assert any(audio.readframes(audio.getnframes()))
+                assert await a.undo() == "change a"
+                assert await names(b) == ["of b"]
+
+                # Other spellings of the path reach the same tab.
+                async with connect(f"/{tmp_path}//x/../a/song.rpp") as same:
+                    assert await names(same) == ["melody"]
+                await b.save()  # REAPER asks before it closes one with changes
+                await close_tab(b)
+                with pytest.raises(Error, match="no longer open"):
+                    await b.save()
+            with pytest.raises(Error, match="connection to REAPER is closed"):
+                await b.save()
+            await a.save()
+            await close_tab(a)
+            async with connect(a_path) as reopened:
+                assert await names(reopened) == ["melody"]
+                # The track of before is found again only if REAPER puts the project where it was.
+                (found,) = await reopened.tracks()
+                try:
+                    assert await found.read() == await track.read()
+                except Error as e:
+                    assert "no longer exists" in str(e)
+                await close_tab(reopened)
+
+    asyncio.run(main())
+
+
+def test_never_touches_the_file_that_replaced_the_project(tmp_path):
+    async def main():
+        async with connect(tmp_path / "other.rpp", create=True) as other:
+            async with other.edit("add") as edit:
+                edit.add_track("other")
+            await other.save()
+            await close_tab(other)
+        async with connect(tmp_path / "song.rpp", create=True) as project:
+            track, _ = await add_melody(project)
+            await project.save()
+            await replace_the_file_of_its_tab(project, tmp_path / "other.rpp")
+            for use in (project.tracks, project.save, project.undo, track.read, project.tempo):
+                with pytest.raises(Error, match="no longer"):
+                    await use()
+            with pytest.raises(Error, match="no longer open"):
+                async with project.edit("add") as edit:
+                    edit.add_track("wrong")
+            with pytest.raises(Error, match="no longer open"):
+                await project.render(tmp_path / "x.wav")
+            async with connect(tmp_path / "other.rpp") as other:
+                assert await names(other) == ["other"]
+                await close_tab(other)
+
+    asyncio.run(main())
+
+
+def test_saves_a_project_that_has_no_file(tmp_path):
+    async def test(project):
+        assert project.path is None
+        await add_melody(project)
+        with pytest.raises(ValueError, match="no file yet"):
+            await project.save()
+        (tmp_path / "taken.rpp").write_text("precious")
+        with pytest.raises(Error, match="already exists"):
+            await project.save(tmp_path / "taken.rpp")
+        assert (tmp_path / "taken.rpp").read_text() == "precious"
+        with pytest.raises(Error, match="cannot make the directory"):
+            await project.save("/proc/nope/song.rpp")
+        for bad in ("song.rpp", "/tmp/song.wav", "/tmp/.rpp"):
+            with pytest.raises(ValueError, match="path must"):
+                await project.save(bad)
+        await project.save(tmp_path / "song.rpp")
+        assert project.path == str(tmp_path / "song.rpp")
+        assert await names(project) == ["melody"]
+        async with project.edit("add") as edit:
+            edit.add_track("second")
+        await project.save()
+        assert "second" in (tmp_path / "song.rpp").read_text()
+        await project._raw.Main_OnCommand(41929, 0)  # an unsaved project for the other tests
+        await close_tab(project)
+
+    run(test)
+
+
+def test_paths_for_windows_are_understood_anywhere():
+    check = reabridge.files.check_path
+    assert check("C:/songs/../a/Song.RPP", ".rpp") == "C:\\a\\Song.RPP"
+    assert reabridge.files.split_path("C:\\a\\Song.RPP") == ("C:\\a", "Song.RPP")
 
 
 def test_renders_to_a_wav_file(tmp_path):

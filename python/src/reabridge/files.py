@@ -1,0 +1,102 @@
+"""Opening and saving project files.
+
+REAPER shows an error and waits for someone to close it when a file cannot be opened or saved, so
+what can go wrong is looked for first.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import itertools
+import ntpath
+import os
+import posixpath
+import re
+from typing import TYPE_CHECKING
+
+from . import raw
+from .values import Error, check_text
+
+if TYPE_CHECKING:
+    from .project import Project
+
+_NEW_PROJECT_TAB = 40859
+_NAME_THE_PROJECT = 8  # without it, Main_SaveProjectEx writes a copy
+_TABS_AT_ONCE = 16
+
+
+def _flavor(path: str):
+    return posixpath if path.startswith("/") else ntpath
+
+
+def check_path(path: str | os.PathLike[str], extension: str) -> str:
+    """The absolute path in one spelling, as REAPER takes other spellings for other files.
+
+    REAPER may run on another system than this program, so the path itself tells which it is for.
+    """
+    path = check_text("path", os.fspath(path))
+    if path.startswith("/"):
+        path = posixpath.normpath("/" + path.lstrip("/"))
+    elif re.match(r"[A-Za-z]:[/\\]|\\\\", path):
+        path = ntpath.normpath(path)
+    else:
+        raise ValueError(f"path must be absolute, not {path!r}")
+    if posixpath.splitext(_flavor(path).basename(path))[1].lower() != extension:
+        raise ValueError(f"path must end in {extension}, not {path!r}")
+    return path
+
+
+def split_path(path: str) -> tuple[str, str]:
+    return _flavor(path).split(path)
+
+
+async def make_directory_of(r: raw.Reaper, path: str) -> None:
+    directory, _ = split_path(path)
+    await r.RecursiveCreateDirectory(directory, 0)
+    if not await r.file_exists(directory):  # true for directories too
+        raise Error(f"REAPER cannot make the directory {directory}")
+
+
+async def find_tab(r: raw.Reaper, path: str) -> tuple[int, str] | None:
+    """The index of the tab the file is open in, and the path as REAPER spells it."""
+
+    def same(other: str) -> bool:
+        if path.startswith("/"):
+            return posixpath.normpath(other) == path
+        return ntpath.normcase(ntpath.normpath(other)) == ntpath.normcase(path)
+
+    for first in itertools.count(0, _TABS_AT_ONCE):
+        tabs = await asyncio.gather(*(r.EnumProjects(first + i) for i in range(_TABS_AT_ONCE)))
+        for index, (handle, name) in enumerate(tabs, first):
+            if handle is None:
+                return None
+            if name and same(name):
+                return index, name
+
+
+async def open_file(r: raw.Connection, path: str, create: bool) -> None:
+    """Has the file open in a tab, which is a new one unless it already was."""
+    if await find_tab(r, path):
+        return
+    batch = await r.batch()
+    batch.attempt.Main_OnCommand(_NEW_PROJECT_TAB, 0)
+    if await r.file_exists(path):
+        batch.attempt.Main_openProject(f"noprompt:{path}")
+    elif create:
+        await make_directory_of(r, path)
+        batch.attempt.Main_SaveProjectEx(batch.require.EnumProjects(-1), path, _NAME_THE_PROJECT)
+    else:
+        raise Error(f"{path} does not exist")
+    await batch.run()
+    if not await find_tab(r, path):
+        raise Error(f"REAPER did not open {path}")
+
+
+async def save(project: Project, path: str) -> None:
+    r = project._raw
+    if path != project.path and await r.file_exists(path):  # REAPER would overwrite it unasked
+        raise Error(f"{path} already exists")
+    await make_directory_of(r, path)
+    await project._read(lambda r, handle: [r.Main_SaveProjectEx(handle, path, _NAME_THE_PROJECT)])
+    if not await r.file_exists(path):
+        raise Error(f"REAPER did not write {path}")
