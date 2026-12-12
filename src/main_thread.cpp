@@ -1,5 +1,7 @@
 #include "main_thread.hpp"
 
+#include <stdexcept>
+
 namespace reabridge {
 namespace {
 
@@ -21,7 +23,19 @@ class PostingTurn final : public Caller::Turn {
 MainThread::MainThread(REAPER_PLUGIN_HINSTANCE instance, HWND main_window) {
     // A window that is never shown; posting a message to it gets drain() called
     // from REAPER's message loop.
+#ifdef _WIN32
+    alignas(DWORD) static constexpr struct {
+        DLGTEMPLATE dialog{.style = WS_POPUP};
+        WORD menu = 0, window_class = 0, title = 0;
+    } empty;
+    window_ = CreateDialogIndirectParam(instance, &empty.dialog, main_window,
+                                        window_proc, 0);
+#else
+    // SWELL makes an empty dialog when there is no template.
     window_ = CreateDialogParam(instance, nullptr, main_window, window_proc, 0);
+#endif
+    if (!window_)
+        throw std::runtime_error("cannot create a window for its messages");
 }
 
 MainThread::~MainThread() { DestroyWindow(window_); }

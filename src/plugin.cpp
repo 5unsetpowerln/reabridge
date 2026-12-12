@@ -45,15 +45,15 @@ REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_HINSTANCE instance,
         return 0;
     }
     const char *address = listen_address();
-    main_thread =
-        std::make_unique<reabridge::MainThread>(instance, GetMainHwnd());
     try {
+        main_thread =
+            std::make_unique<reabridge::MainThread>(instance, GetMainHwnd());
         server = std::make_unique<reabridge::RpcServer>(address, *main_thread);
     } catch (const kj::Exception &e) {
-        std::fprintf(stderr, "reabridge: cannot listen on %s: %s\n", address,
+        std::fprintf(stderr, "reabridge: cannot start on %s: %s\n", address,
                      e.getDescription().cStr());
     } catch (const std::exception &e) {
-        std::fprintf(stderr, "reabridge: cannot listen on %s: %s\n", address,
+        std::fprintf(stderr, "reabridge: cannot start on %s: %s\n", address,
                      e.what());
     }
     if (!server) {
