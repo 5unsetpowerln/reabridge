@@ -1,1 +1,38 @@
-"""Work on REAPER projects from Python through the reabridge plug-in."""
+"""Work on REAPER projects from Python through the reabridge plug-in.
+
+    async with reabridge.connect() as project:
+        async with project.edit("add a melody") as edit:
+            track = edit.add_track("melody")
+            edit.add_effect(track, "ReaSynth")
+            edit.add_midi_item(track, start=0, length=4, notes=[Note(0, 1, 60), Note(1, 1, 64)])
+
+A project changes only through edits, and each edit is one step of REAPER's undo history: it
+happens as a whole or not at all. Objects stand for the same track, item or effect however the
+project changes around them, and using one that was deleted is an error. All times and lengths are
+in quarter notes.
+
+What this package cannot do yet may be possible with reabridge.raw, REAPER's C API as it is,
+which offers none of these guarantees.
+"""
+
+from . import raw
+from .edit import Edit
+from .project import Effect, Item, MidiItem, Project, Track, connect
+from .values import EffectParameter, Error, ItemState, Note, Tempo, TrackState
+
+__all__ = [
+    "Edit",
+    "Effect",
+    "EffectParameter",
+    "Error",
+    "Item",
+    "ItemState",
+    "MidiItem",
+    "Note",
+    "Project",
+    "Tempo",
+    "Track",
+    "TrackState",
+    "connect",
+    "raw",
+]

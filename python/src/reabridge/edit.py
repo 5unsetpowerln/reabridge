@@ -1,0 +1,486 @@
+"""Changing a project."""
+
+from __future__ import annotations
+
+import asyncio
+from collections import Counter
+from collections.abc import Awaitable, Callable, Iterable
+from typing import Any
+
+import capnp
+
+from . import raw
+from .project import ATTEMPTS, Effect, Item, ItemNotes, MidiItem, Project, Track, read_notes
+from .values import (
+    SILENCE,
+    Error,
+    Note,
+    Tempo,
+    check_length,
+    check_number,
+    check_text,
+    check_volume,
+    error_from,
+)
+
+NoteChange = Callable[[list[Note]], Iterable[Note]]
+
+
+class Edit:
+    """Changes to a project that REAPER makes together, as one step of its undo history.
+
+    The methods only note what to do. It is done at the end of the async with block, unless the
+    block raises an exception, which discards the edit. When a change fails, those before it are
+    undone and Error is raised.
+
+    An object an edit adds can be used in the rest of the edit right away, and can be read once
+    the edit is done.
+    """
+
+    def __init__(self, project: Project, name: str):
+        self._project = project
+        self._name = check_text("name", name)
+        self._changes: list[Callable[[_Recorder], Awaitable[None]]] = []
+        self._removals: list[Callable[[_Recorder], Awaitable[None]]] = []
+        self._added: set[int] = set()  # ids of the objects this edit adds
+        self._removed: list[Track | Item | Effect] = []
+        self._state = "new"
+
+    async def __aenter__(self) -> Edit:
+        if self._state != "new":
+            raise ValueError("an edit can be used only once")
+        self._state = "open"
+        return self
+
+    async def __aexit__(self, exception_type: Any, *_: Any) -> None:
+        self._state = "done"
+        if exception_type is None and (self._changes or self._removals):
+            await self._commit()
+
+    # Tracks
+
+    def add_track(self, name: str, *, after: Track | None = None) -> Track:
+        """Adds a track below another one, or at the bottom."""
+        self._check_open()
+        check_text("name", name)
+        if after is not None:
+            self._check(after, Track)
+        track = Track(self._project)
+        self._add(track)
+
+        async def change(r: _Recorder) -> None:
+            await r.insert_track(track, after)
+            r.require.GetSetMediaTrackInfo_String(r.handle(track), "P_NAME", name, True)
+
+        self._changes.append(change)
+        return track
+
+    def set_track(
+        self,
+        track: Track,
+        *,
+        name: str | None = None,
+        volume_db: float | None = None,
+        pan: float | None = None,
+        muted: bool | None = None,
+        soloed: bool | None = None,
+    ) -> None:
+        """Changes what is given of a track. volume_db goes up to 12, and -inf is silence."""
+        self._check(track, Track)
+        values: dict[str, float] = {}
+        if name is not None:
+            check_text("name", name)
+        if volume_db is not None:
+            values["D_VOL"] = 0.0 if check_volume(volume_db) == SILENCE else 10 ** (volume_db / 20)
+        if pan is not None:
+            values["D_PAN"] = check_number("pan", pan, -1.0, 1.0)
+        if muted is not None:
+            values["B_MUTE"] = float(bool(muted))
+        if soloed is not None:
+            values["I_SOLO"] = 2.0 if soloed else 0.0  # 2 is solo in place, what REAPER's button does
+
+        async def change(r: _Recorder) -> None:
+            if name is not None:
+                r.require.GetSetMediaTrackInfo_String(r.handle(track), "P_NAME", name, True)
+            for key, value in values.items():
+                r.require.SetMediaTrackInfo_Value(r.handle(track), key, value)
+
+        self._changes.append(change)
+
+    # Items
+
+    def add_midi_item(self, track: Track, *, start: float, length: float, notes: Iterable[Note] = (), name: str = "") -> MidiItem:
+        """Adds an item to hold notes, which start at or after its start and end by its end."""
+        self._check(track, Track)
+        check_number("start", start, 0.0)
+        check_length("length", length)
+        check_text("name", name)
+        initial = list(notes)
+        _check_new_notes(initial, length)
+        item = MidiItem(self._project)
+        self._add(item)
+
+        async def change(r: _Recorder) -> None:
+            handle = r.require.CreateNewMIDIItemInProj(r.handle(track), start, start + length, True)
+            r.created(item, handle, r.attempt.GetSetMediaItemInfo_String(handle, "GUID", "", False))
+            take = r.require.GetActiveTake(handle)
+            if name:
+                r.require.GetSetMediaItemTakeInfo_String(take, "P_NAME", name, True)
+            r.added_item(item, take, await r.ticks(), initial)
+
+        self._changes.append(change)
+        return item
+
+    def set_item(
+        self,
+        item: Item,
+        *,
+        name: str | None = None,
+        start: float | None = None,
+        length: float | None = None,
+        muted: bool | None = None,
+    ) -> None:
+        """Changes what is given of an item. Its notes move with it."""
+        self._check(item, Item)
+        if name is not None:
+            check_text("name", name)
+        if start is not None:
+            check_number("start", start, 0.0)
+        if length is not None:
+            check_length("length", length)
+
+        async def change(r: _Recorder) -> None:
+            handle = r.handle(item)
+            if start is not None or length is not None:
+                if item._handle is None:
+                    raise ValueError("give the place of a new item to add_midi_item")
+                if r.tempo_set:
+                    raise ValueError("move or resize items and set the tempo in separate edits")
+                state = await item.read()
+                begin = state.start if start is None else start
+                end = begin + (state.length if length is None else length)
+                project = self._project._handle
+                begin_time, end_time = await self._project._read(
+                    lambda r: [r.TimeMap2_QNToTime(project, begin), r.TimeMap2_QNToTime(project, end)]
+                )
+                r.require.SetMediaItemInfo_Value(handle, "D_POSITION", begin_time)
+                r.require.SetMediaItemInfo_Value(handle, "D_LENGTH", end_time - begin_time)
+            if muted is not None:
+                r.require.SetMediaItemInfo_Value(handle, "B_MUTE", float(bool(muted)))
+            if name is not None:
+                take = r.require.GetActiveTake(handle)
+                r.require.GetSetMediaItemTakeInfo_String(take, "P_NAME", name, True)
+
+        self._changes.append(change)
+
+    def change_notes(self, item: MidiItem, change: NoteChange) -> None:
+        """Replaces the notes of an item by what change returns when given the present ones.
+
+        change may be called more than once, when the notes are changed elsewhere at that moment,
+        so it must depend on its argument only. Controllers and other events are kept.
+
+            edit.change_notes(item, lambda notes: [replace(n, pitch=n.pitch + 12) for n in notes])
+        """
+        self._check(item, MidiItem)
+
+        async def apply(r: _Recorder) -> None:
+            await r.change_notes(item, change)
+
+        self._changes.append(apply)
+
+    # Effects
+
+    def add_effect(self, track: Track, name: str) -> Effect:
+        """Adds an effect or instrument at the end of a track's chain, by its name in REAPER."""
+        self._check(track, Track)
+        if not check_text("name", name) or name.upper().startswith("FXADD:"):
+            raise ValueError(f"{name!r} does not name an effect")
+        effect = Effect(track)
+        self._add(effect)
+
+        async def change(r: _Recorder) -> None:
+            await r.add_effect(effect, name)
+
+        self._changes.append(change)
+        return effect
+
+    def set_parameter(self, effect: Effect, name: str, value: float) -> None:
+        """Sets a parameter, by a name Effect.parameters() gives, to a value from 0 to 1."""
+        self._check(effect, Effect)
+        if effect._guid is None:
+            raise ValueError("an effect's parameters are known only once it is there: set them in another edit")
+        check_text("name", name)
+        check_number("value", value, 0.0, 1.0)
+
+        async def change(r: _Recorder) -> None:
+            names = [parameter.name for parameter in await effect.parameters()]
+            if names.count(name) != 1:
+                problem = "no parameter" if name not in names else "more than one parameter"
+                raise ValueError(f"the effect has {problem} named {name!r}; it has {names}")
+            index = await r.effect_index(effect)
+            r.require.TrackFX_SetParamNormalized(r.handle(effect.track), index, names.index(name), value)
+
+        self._changes.append(change)
+
+    # The project
+
+    def set_tempo(self, tempo: Tempo) -> None:
+        """Sets the tempo and time signature at the start of the project."""
+        self._check_open()
+        if not isinstance(tempo, Tempo):
+            raise TypeError(f"tempo must be a Tempo, not {tempo!r}")
+
+        async def change(r: _Recorder) -> None:
+            await r.set_tempo(tempo)
+
+        self._changes.append(change)
+
+    def remove(self, what: Track | Item | Effect) -> None:
+        """Removes a track with all it holds, an item or an effect. It cannot be used after this."""
+        self._check(what, (Track, Item, Effect))
+        if id(what) in self._added:
+            raise ValueError("an edit cannot remove what it adds")
+        self._removed.append(what)
+
+        async def removal(r: _Recorder) -> None:
+            if isinstance(what, Track):
+                r.attempt.DeleteTrack(r.handle(what))
+            elif isinstance(what, Item):
+                r.require.DeleteTrackMediaItem(r.attempt.GetMediaItem_Track(r.handle(what)), r.handle(what))
+            else:
+                await r.remove_effect(what)
+
+        # Last, so that the changes before it still find everything where it was.
+        self._removals.append(removal)
+
+    # Doing it
+
+    def _add(self, what: Track | Item | Effect) -> None:
+        self._added.add(id(what))
+
+    def _check_open(self) -> None:
+        if self._state != "open":
+            raise ValueError("an edit can be changed only inside its async with block")
+
+    def _check(self, what: Any, kind: type | tuple[type, ...]) -> None:
+        self._check_open()
+        if not isinstance(what, kind):
+            raise TypeError(f"{what!r} cannot be used here")
+        owner = what.track if isinstance(what, Effect) else what
+        if owner._project is not self._project:
+            raise ValueError(f"{what!r} belongs to another project")
+        if what in self._removed or owner in self._removed:
+            raise ValueError(f"this edit removes {what!r}")
+        if what._guid is None and id(what) not in self._added:
+            raise ValueError(f"{what!r} does not exist: the edit that adds it has not been completed")
+
+    async def _commit(self) -> None:
+        for attempt in range(ATTEMPTS):
+            recorder = _Recorder(self._project, await self._project._raw.batch())
+            recorder.begin(self._name)
+            try:
+                for change in self._changes:
+                    await change(recorder)
+                await recorder.write_notes()
+                for removal in self._removals:
+                    await removal(recorder)
+                await recorder.run()
+            except _Conflict:
+                await asyncio.sleep(0.01 * attempt)
+                continue
+            except capnp.KjException as e:
+                raise error_from(e) from None
+            return
+        raise Error("the project kept changing while it was being edited")
+
+
+class _Conflict(Exception):
+    """What the edit was prepared from is no longer so. Nothing was changed yet."""
+
+
+class _Recorder:
+    """Turns an edit into one batch of calls.
+
+    REAPER finds tracks, effects and notes by index. This follows how the recorded calls shift the
+    indices. Before it changes anything, the batch checks that the indices were right to begin with
+    and that what the edit uses still exists.
+    """
+
+    def __init__(self, project: Project, batch: raw.Batch):
+        self._project = project
+        self._batch = batch
+        self.check = batch.check
+        self.attempt = batch.attempt
+        self.require = batch.require
+        self.tempo_set = False
+        self._handles: dict[int, raw.Handle | raw.Call] = {}  # of the objects used so far, by id()
+        self._created: list[tuple[Any, raw.Call | None, raw.Call]] = []
+        self._tracks: list[Track] | None = None
+        self._effects: list[tuple[Track, list[Effect]]] = []
+        self._notes: list[tuple[MidiItem, ItemNotes, list[Note]]] = []
+        self._explanations: list[tuple[raw.Call, Exception]] = []
+
+    def begin(self, name: str) -> None:
+        handle = self._project._handle
+        self.attempt.Undo_BeginBlock2(handle)
+        self._batch.cleanup.TrackList_AdjustWindows(False)
+        self._batch.cleanup.UpdateArrange()
+        self._batch.cleanup.Undo_EndBlock2(handle, name, -1)
+        self._batch.recovery.Undo_DoUndo2(handle)
+
+    async def run(self) -> None:
+        try:
+            await self._batch.run()
+        except capnp.KjException as e:
+            for call, explanation in self._explanations:
+                try:
+                    await call
+                except capnp.KjException as answer:
+                    if "REAPER reported a failure" in str(answer):
+                        raise explanation from None
+            if "what was read earlier has changed" in str(e):
+                raise _Conflict from None
+            raise
+        for what, handle, guid in self._created:
+            if handle is not None:
+                what._handle = await handle
+            answer = await guid
+            what._guid = answer[1] if isinstance(answer, tuple) else answer
+
+    def handle(self, what: Track | Item) -> raw.Handle | raw.Call:
+        if id(what) not in self._handles:
+            handle = self._handles[id(what)] = what._existing()
+            # Any call fails when the object no longer exists.
+            if isinstance(what, Track):
+                self.check.GetTrackGUID(handle)
+            else:
+                self.check.CountTakes(handle)
+        return self._handles[id(what)]
+
+    def created(self, what: Track | Item, handle: raw.Call, guid: raw.Call) -> None:
+        self._handles[id(what)] = handle
+        self._created.append((what, handle, guid))
+
+    # Tracks
+
+    async def insert_track(self, track: Track, after: Track | None) -> None:
+        if self._tracks is None:
+            self._tracks = await self._project.tracks()
+            for i, known in enumerate(self._tracks):
+                there = self.check.GetTrack(self._project._handle, i)
+                (await self._batch.expect(known._guid)).GetTrackGUID(there)
+        index = len(self._tracks)
+        if after is not None:
+            if after not in self._tracks:
+                raise Error("the track to add one after no longer exists")
+            index = self._tracks.index(after) + 1
+        self.require.InsertTrackInProject(self._project._handle, index, 0)
+        handle = self.require.GetTrack(self._project._handle, index)
+        self.created(track, handle, self.attempt.GetTrackGUID(handle))
+        self._tracks.insert(index, track)
+
+    # Effects
+
+    async def _chain(self, track: Track) -> list[Effect]:
+        for known, chain in self._effects:
+            if known is track or known == track:
+                return chain
+        chain = []
+        if track._handle is not None:
+            chain = await track.effects()
+            for i, guid in enumerate([*(effect._guid for effect in chain), None]):
+                (await self._batch.expect(guid)).TrackFX_GetFXGUID(track._handle, i)
+        self._effects.append((track, chain))
+        return chain
+
+    async def effect_index(self, effect: Effect) -> int:
+        chain = await self._chain(effect.track)
+        if effect not in chain:
+            raise Error("the effect no longer exists")
+        return chain.index(effect)
+
+    async def add_effect(self, effect: Effect, name: str) -> None:
+        chain = await self._chain(effect.track)
+        track = self.handle(effect.track)
+        # From -1000 down, the number is the place to insert at.
+        added = self.require.TrackFX_AddByName(track, name, False, -1000 - len(chain))
+        self._explanations.append((added, Error(f"REAPER has no effect named {name!r}")))
+        self._created.append((effect, None, self.attempt.TrackFX_GetFXGUID(track, len(chain))))
+        chain.append(effect)
+
+    async def remove_effect(self, effect: Effect) -> None:
+        index = await self.effect_index(effect)
+        self.require.TrackFX_Delete(self.handle(effect.track), index)
+        (await self._chain(effect.track)).pop(index)
+
+    # Notes
+
+    async def ticks(self) -> float:
+        known, value = await self._project._raw.get_config_var_string("miditicksperbeat")
+        return float(value) if known else 960.0
+
+    def added_item(self, item: MidiItem, take: raw.Call, ticks: float, notes: list[Note]) -> None:
+        self._notes.append((item, ItemNotes(take, [], None, 0.0, ticks), notes))
+
+    async def change_notes(self, item: MidiItem, change: NoteChange) -> None:
+        for i, (known, before, notes) in enumerate(self._notes):
+            if known is item or known == item:
+                break
+        else:
+            before = await read_notes(item)
+            (await self._batch.expect(before.hash)).MIDI_GetHash(before.take, True)
+            i, notes = len(self._notes), before.notes
+            self._notes.append((item, before, notes))
+        changed = list(change(sorted(notes)))
+        for note in changed:
+            if not isinstance(note, Note):
+                raise TypeError(f"change must return Notes, not {note!r}")
+        self._notes[i] = (item, before, changed)
+
+    async def write_notes(self) -> None:
+        """Deletes and inserts only the notes that differ, so that the others stay untouched."""
+        for _, before, notes in self._notes:
+            missing = Counter(notes)
+            obsolete = []
+            for index, note in enumerate(before.notes):
+                if missing[note]:
+                    missing[note] -= 1
+                else:
+                    obsolete.append(index)
+            for index in reversed(obsolete):
+                self.require.MIDI_DeleteNote(before.take, index)
+            for note in sorted(missing.elements()):
+                self.require.MIDI_InsertNote(
+                    before.take,
+                    False,
+                    note.muted,
+                    before.to_ticks(note.start),
+                    before.to_ticks(note.start + note.length),
+                    note.channel - 1,
+                    note.pitch,
+                    note.velocity,
+                    True,  # sorted below
+                )
+            self.attempt.MIDI_Sort(before.take)
+
+    # The project
+
+    async def set_tempo(self, tempo: Tempo) -> None:
+        self.tempo_set = True
+        r, handle = self._project._raw, self._project._handle
+        at_start = -1  # adds a marker
+        if await r.CountTempoTimeSigMarkers(handle):
+            _, time, *_ = await r.GetTempoTimeSigMarker(handle, 0)
+            if time <= 0.0:
+                at_start = 0
+        self.require.SetTempoTimeSigMarker(
+            handle, at_start, 0.0, -1, -1.0, tempo.bpm, tempo.numerator, tempo.denominator, False
+        )
+
+
+def _check_new_notes(notes: list[Note], length: float) -> None:
+    for note in notes:
+        if not isinstance(note, Note):
+            raise TypeError(f"notes must be Notes, not {note!r}")
+        if note.start + note.length > length + 1e-9:
+            raise ValueError(f"{note} ends after its item, which is {length} long")

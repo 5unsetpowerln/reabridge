@@ -1,5 +1,58 @@
 # reabridge for Python
 
+Works on REAPER projects through the reabridge plug-in, with asyncio.
+
+```python
+import asyncio
+from dataclasses import replace
+
+import reabridge
+from reabridge import Note, Tempo
+
+async def main():
+    async with reabridge.connect() as project:  # 127.0.0.1:47800
+        async with project.edit("add a melody") as edit:
+            edit.set_tempo(Tempo(96))
+            track = edit.add_track("melody")
+            edit.add_effect(track, "ReaSynth")
+            item = edit.add_midi_item(track, start=0, length=4, notes=[Note(0, 1, 60), Note(1, 1, 64)])
+
+        async with project.edit("an octave up, and softer") as edit:
+            edit.change_notes(item, lambda notes: [replace(n, pitch=n.pitch + 12) for n in notes])
+            edit.set_track(track, volume_db=-6)
+
+        for track in await project.tracks():
+            print(await track.read(), await track.items(), await track.effects())
+        await project.render("/tmp/melody.wav")
+
+asyncio.run(main())
+```
+
+What REAPER's window keeps the user from getting wrong, this package keeps programs from too:
+
+- **A project changes only in an edit.** An edit is one step of the undo history, and happens as a
+  whole or not at all: when a change fails, when the block raises an exception, or when the program
+  dies. Nothing the user does in REAPER comes in between.
+- **Objects stand for what they are, not where they are.** A `Track`, `Item` or `Effect` stays the
+  same one when others are added, moved, undone or redone. Using a deleted one raises `Error`.
+- **Values are checked when they are made.** There is no `Note` with pitch 128.
+- **Changes made elsewhere are not overwritten unseen.** `change_notes` gives the notes as they are
+  when the edit is done, and starts over if they change at that moment.
+
+Mistakes of meaning, such as removing the wrong track, are possible as they are in REAPER, and
+`project.undo()` takes them back.
+
+Times and lengths are in quarter notes. Reading gives values of one moment (`await track.read()`);
+read again to see later changes. The docstrings of `Project`, `Track`, `MidiItem`, `Effect` and
+`Edit` say the rest.
+
+Limits: `connect` takes the project whose tab is active. The parameters of an effect can be set only
+in an edit after the one that adds it. When an edit fails after it has begun, undoing it also
+undoes changes that REAPER had not put into its undo history yet. An edit holds up REAPER's window
+while it runs, for several seconds with 10000 notes.
+
+## reabridge.raw
+
 `reabridge.raw` is an asyncio client of the reabridge plug-in. Every function of REAPER's API that the plug-in serves
 is a method of the connection, under its C name, taking the parameters the C function reads in the
 same order.

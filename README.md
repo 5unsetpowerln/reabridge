@@ -37,8 +37,9 @@ Avoid functions that open a dialog in one: REAPER does other work while it is op
 
 ## Clients
 
-`python/` is the Python SDK. `reabridge.raw` is an asyncio client that calls REAPER's API by its C
-names (`await reaper.GetTrackName(track)`). See `python/README.md`.
+`python/` is the Python SDK. The package `reabridge` works on tracks, notes and effects in edits that
+cannot leave a project half changed, and `reabridge.raw` calls REAPER's API by its C names
+(`await reaper.GetTrackName(track)`). See `python/README.md`.
 
 The plug-in listens on `127.0.0.1:47800`, or on the address in the environment variable
 `REABRIDGE_LISTEN` when REAPER starts.

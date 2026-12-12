@@ -1,0 +1,330 @@
+"""Tests of the high-level SDK against a running REAPER (`mise run test` starts one)."""
+
+import asyncio
+import math
+import os
+import wave
+from dataclasses import replace
+
+import pytest
+
+import reabridge
+from reabridge import Error, MidiItem, Note, Tempo
+
+HOST = os.environ.get("REABRIDGE_HOST", reabridge.raw.client.DEFAULT_HOST)
+PORT = int(os.environ.get("REABRIDGE_PORT", reabridge.raw.client.DEFAULT_PORT))
+MELODY = [Note(0, 1, 60), Note(1, 1, 64, velocity=80), Note(2, 2, 67, channel=2, muted=True)]
+
+
+def run(test):
+    """Runs test(project) on a project without tracks or tempo markers."""
+
+    async def main():
+        async with reabridge.connect(HOST, PORT) as project:
+            r = project._raw
+            await r.Undo_BeginBlock2(None)  # undoing the first step of a test must not undo this
+            for i in reversed(range(await r.CountTracks(None))):
+                await r.DeleteTrack(r.GetTrack(None, i))
+            for i in reversed(range(await r.CountTempoTimeSigMarkers(None))):
+                await r.DeleteTempoTimeSigMarker(None, i)
+            await r.SetCurrentBPM(None, 120.0, False)
+            await r.Undo_EndBlock2(None, "prepare a test", -1)
+            return await test(project)
+
+    return asyncio.run(main())
+
+
+async def add_melody(project):
+    async with project.edit("add a melody") as edit:
+        track = edit.add_track("melody")
+        item = edit.add_midi_item(track, start=4, length=8, notes=MELODY, name="phrase")
+    return track, item
+
+
+async def names(project):
+    return [(await track.read()).name for track in await project.tracks()]
+
+
+def close(a, b):
+    return len(a) == len(b) and all(
+        math.isclose(x.start, y.start, abs_tol=1e-6)
+        and math.isclose(x.length, y.length, abs_tol=1e-6)
+        and (x.pitch, x.velocity, x.channel, x.muted) == (y.pitch, y.velocity, y.channel, y.muted)
+        for x, y in zip(a, b)
+    )
+
+
+def test_an_edit_is_one_step_of_the_undo_history():
+    async def test(project):
+        track, item = await add_melody(project)
+        assert await project.tracks() == [track]
+        assert await track.items() == [item] and isinstance((await track.items())[0], MidiItem)
+        state = await item.read()
+        assert (state.name, state.start, state.length) == ("phrase", pytest.approx(4), pytest.approx(8))
+        assert close(await item.notes(), MELODY)
+
+        assert await project.undo() == "add a melody"
+        assert await project.tracks() == []
+        with pytest.raises(Error, match="no longer exists"):
+            await track.read()
+        assert await project.redo() == "add a melody"
+        assert close(await item.notes(), MELODY)
+
+    run(test)
+
+
+def test_changes_a_track():
+    async def test(project):
+        track, _ = await add_melody(project)
+        async with project.edit("mix") as edit:
+            edit.set_track(track, name="lead", volume_db=-6, pan=-0.5, soloed=True)
+        state = await track.read()
+        assert (state.name, state.soloed, state.muted) == ("lead", True, False)
+        assert (state.volume_db, state.pan) == (pytest.approx(-6), pytest.approx(-0.5))
+        async with project.edit("silence") as edit:
+            edit.set_track(track, volume_db=-math.inf, soloed=False, muted=True)
+        state = await track.read()
+        assert (state.name, state.volume_db, state.muted, state.soloed) == ("lead", -math.inf, True, False)
+
+    run(test)
+
+
+def test_places_and_removes_tracks():
+    async def test(project):
+        async with project.edit("add") as edit:
+            a = edit.add_track("a")
+            edit.add_track("c")
+            b = edit.add_track("b", after=a)
+            edit.add_track("b2", after=b)
+        assert await names(project) == ["a", "b", "b2", "c"]
+        async with project.edit("rearrange") as edit:
+            edit.remove(a)
+            edit.add_track("after a", after=b)
+            with pytest.raises(ValueError, match="removes"):
+                edit.set_track(a, name="gone")
+        assert await names(project) == ["b", "after a", "b2", "c"]
+
+    run(test)
+
+
+def test_moves_items_at_any_tempo():
+    async def test(project):
+        async with project.edit("tempo") as edit:
+            edit.set_tempo(Tempo(90, 3, 4))
+        tempo = await project.tempo()
+        assert (round(tempo.bpm, 6), tempo.numerator, tempo.denominator) == (90, 3, 4)
+        _, item = await add_melody(project)
+        async with project.edit("move") as edit:
+            edit.set_item(item, start=10, length=5, muted=True)
+        state = await item.read()
+        assert (state.start, state.length, state.muted) == (pytest.approx(10), pytest.approx(5), True)
+        assert close(await item.notes(), MELODY)
+        async with project.edit("tempo") as edit:
+            edit.set_tempo(Tempo(140))
+        tempo = await project.tempo()
+        assert (round(tempo.bpm, 6), tempo.numerator, tempo.denominator) == (140, 4, 4)
+        assert (await item.read()).start == pytest.approx(10)
+        assert await project._raw.CountTempoTimeSigMarkers(None) == 1
+
+    run(test)
+
+
+def test_changes_only_the_notes_that_differ():
+    async def test(project):
+        _, item = await add_melody(project)
+        r = project._raw
+        take = await r.GetActiveTake(item._handle)
+        await r.MIDI_InsertCC(take, False, False, 0.0, 0xB0, 0, 1, 64)
+        async with project.edit("transpose") as edit:
+            edit.change_notes(item, lambda notes: [replace(n, pitch=n.pitch + 12) if n.pitch == 64 else n for n in notes])
+            edit.change_notes(item, lambda notes: [*notes, Note(6, 1, 40)])
+        assert close(await item.notes(), [MELODY[0], replace(MELODY[1], pitch=76), MELODY[2], Note(6, 1, 40)])
+        assert (await r.MIDI_CountEvts(take))[2] == 1  # the controller is still there
+        async with project.edit("clear") as edit:
+            edit.change_notes(item, lambda notes: [])
+        assert await item.notes() == []
+
+    run(test)
+
+
+def test_notes_changed_elsewhere_meanwhile_are_not_lost():
+    async def test(project):
+        _, item = await add_melody(project)
+        r = project._raw
+        take = await r.GetActiveTake(item._handle)
+        seen = []
+
+        def change(notes):
+            if not seen:  # the user adds a note after the edit has read them
+                r.MIDI_InsertNote(take, False, False, 5 * 960, 6 * 960, 0, 100, 90, False)
+            seen.append(len(notes))
+            return [replace(n, velocity=50) for n in notes]
+
+        async with project.edit("soften") as edit:
+            edit.change_notes(item, change)
+        assert seen == [3, 4]
+        assert [(n.pitch, n.velocity) for n in await item.notes()] == [(60, 50), (64, 50), (67, 50), (100, 50)]
+
+    run(test)
+
+
+def test_effects_keep_their_identity():
+    async def test(project):
+        async with project.edit("add") as edit:
+            track = edit.add_track("synth")
+            synth = edit.add_effect(track, "ReaSynth")
+            equalizer = edit.add_effect(track, "ReaEQ")
+            compressor = edit.add_effect(track, "ReaComp")
+        assert await track.effects() == [synth, equalizer, compressor]
+        async with project.edit("remove and set") as edit:
+            edit.remove(synth)
+            edit.remove(equalizer)
+            edit.set_parameter(compressor, "Wet", 0.25)
+            edit.set_parameter(compressor, "Wet (2)", 0.75)
+        assert await track.effects() == [compressor]
+        assert "ReaComp" in await compressor.name()
+        parameters = {p.name: p for p in await compressor.parameters()}
+        assert parameters["Wet"].value == pytest.approx(0.25) and parameters["Wet"].display
+        assert parameters["Wet (2)"].value == pytest.approx(0.75)
+        with pytest.raises(Error, match="no longer exists"):
+            await synth.name()
+        with pytest.raises(ValueError, match="no parameter named 'Nope'"):
+            async with project.edit("bad") as edit:
+                edit.set_parameter(compressor, "Nope", 0.5)
+
+    run(test)
+
+
+def test_a_failed_edit_leaves_nothing_behind():
+    async def test(project):
+        track, item = await add_melody(project)
+        with pytest.raises(Error, match="no effect named 'No Such Effect'"):
+            async with project.edit("fails") as edit:
+                added = edit.add_track("half done")
+                edit.set_track(track, name="changed")
+                edit.change_notes(item, lambda notes: [])
+                edit.add_effect(added, "No Such Effect")
+        assert await names(project) == ["melody"]
+        assert close(await item.notes(), MELODY)
+        with pytest.raises(ValueError, match="does not exist"):
+            await added.read()
+
+        with pytest.raises(ZeroDivisionError):
+            async with project.edit("discarded") as edit:
+                edit.remove(track)
+                1 / 0
+        assert await names(project) == ["melody"]
+
+        async with project.edit("still works") as edit:
+            edit.set_track(track, name="changed")
+        assert await project.undo() == "still works"
+        assert await project.undo() == "add a melody"
+        assert await project.tracks() == []
+
+    run(test)
+
+
+def test_using_what_was_deleted_fails_the_edit():
+    async def test(project):
+        track, item = await add_melody(project)
+        async with project.edit("delete") as edit:
+            edit.remove(track)
+        for change in (
+            lambda edit: edit.set_track(track, name="x"),
+            lambda edit: edit.add_midi_item(track, start=0, length=1),
+            lambda edit: edit.change_notes(item, lambda notes: notes),
+            lambda edit: edit.add_effect(track, "ReaEQ"),
+            lambda edit: edit.remove(item),
+            lambda edit: edit.add_track("y", after=track),
+        ):
+            with pytest.raises(Error, match="no longer exists"):
+                async with project.edit("too late") as edit:
+                    edit.add_track("half done")
+                    change(edit)
+            assert await project.tracks() == []
+
+    run(test)
+
+
+def test_edits_at_the_same_time_do_not_mix():
+    async def test(project):
+        async def add(name):
+            async with project.edit(name) as edit:
+                track = edit.add_track(name)
+                edit.add_effect(track, "ReaEQ")
+                edit.add_midi_item(track, start=0, length=4, notes=[Note(0, 1, 60)])
+            return name, track
+
+        added = await asyncio.gather(*(add(f"track {i}") for i in range(4)))
+        for name, track in added:
+            assert (await track.read()).name == name
+            assert len(await track.items()) == len(await track.effects()) == 1
+        for left in (3, 2, 1, 0):
+            assert (await project.undo()).startswith("track ")
+            assert len(await project.tracks()) == left
+
+    run(test)
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda: Note(0, 1, 128),
+        lambda: Note(0, 1, 60, velocity=0),
+        lambda: Note(0, 1, 60, channel=0),
+        lambda: Note(-1, 1, 60),
+        lambda: Note(0, 0, 60),
+        lambda: Note(math.nan, 1, 60),
+        lambda: Tempo(0),
+        lambda: Tempo(120, 4, 3),
+    ],
+)
+def test_values_reaper_cannot_hold_cannot_be_made(make):
+    with pytest.raises(ValueError):
+        make()
+
+
+def test_rejects_bad_changes_at_once():
+    async def test(project):
+        track, item = await add_melody(project)
+        async with project.edit("bad") as edit:
+            for change in (
+                lambda: edit.set_track(track, volume_db=math.nan),
+                lambda: edit.set_track(track, volume_db=13),
+                lambda: edit.set_track(track, pan=2),
+                lambda: edit.add_midi_item(track, start=0, length=1, notes=[Note(0, 2, 60)]),
+                lambda: edit.add_midi_item(track, start=-1, length=1),
+                lambda: edit.add_track("two\nlines"),
+            ):
+                with pytest.raises(ValueError):
+                    change()
+            with pytest.raises(TypeError):
+                edit.change_notes(track, lambda notes: notes)
+        with pytest.raises(ValueError, match="async with"):
+            edit.add_track("late")
+        assert await names(project) == ["melody"]
+
+    run(test)
+
+
+def test_renders_to_a_wav_file(tmp_path):
+    path = tmp_path / "out.wav"
+
+    async def test(project):
+        with pytest.raises(Error, match="empty"):
+            await project.render(str(path))
+        track, _ = await add_melody(project)
+        async with project.edit("add a synth") as edit:
+            edit.add_effect(track, "ReaSynth")
+        before = await project._raw.GetSetProjectInfo_String(None, "RENDER_PATTERN", "", False)
+        await project.render(str(path))
+        assert await project._raw.GetSetProjectInfo_String(None, "RENDER_PATTERN", "", False) == before
+        with wave.open(str(path)) as audio:
+            assert audio.getnframes() / audio.getframerate() == pytest.approx(6 + 1, abs=0.1)  # 12 quarters, and the tail
+            assert any(audio.readframes(audio.getnframes()))
+        with pytest.raises(Error, match="already exists"):
+            await project.render(str(path))
+        with pytest.raises(ValueError):
+            await project.render("relative.wav")
+
+    run(test)

@@ -1,0 +1,112 @@
+"""The values read from a project and written to it, which cannot hold what REAPER would not accept."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import capnp
+
+SILENCE = -math.inf
+
+
+class Error(Exception):
+    """REAPER could not do what was asked. The project is as it was."""
+
+
+def error_from(exception: capnp.KjException) -> Error:
+    """The plug-in's own words, without what Cap'n Proto adds around them."""
+    message = str(exception).partition("\nstack:")[0]
+    return Error(message.rpartition("remote exception: ")[2])
+
+
+def check_number(name: str, value: float, low: float, high: float = math.inf) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{name} must be a number, not {value!r}")
+    if not (math.isfinite(value) and low <= value <= high):
+        raise ValueError(f"{name} must be between {low} and {high}, not {value}")
+    return float(value)
+
+
+def check_integer(name: str, value: int, low: int, high: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} must be an integer, not {value!r}")
+    if not low <= value <= high:
+        raise ValueError(f"{name} must be between {low} and {high}, not {value}")
+    return value
+
+
+def check_length(name: str, value: float) -> float:
+    if check_number(name, value, 0.0) == 0.0:
+        raise ValueError(f"{name} must be longer than 0")
+    return float(value)
+
+
+def check_text(name: str, value: str) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a string, not {value!r}")
+    if any(ord(c) < 32 for c in value):
+        raise ValueError(f"{name} must be one line without control characters, not {value!r}")
+    return value
+
+
+def check_volume(value: float) -> float:
+    return value if value == SILENCE else check_number("volume_db", value, -150.0, 12.0)
+
+
+@dataclass(frozen=True, order=True)
+class Note:
+    """A note. start is counted from the start of its item."""
+
+    start: float
+    length: float
+    pitch: int  # 60 is middle C
+    velocity: int = 100
+    channel: int = 1
+    muted: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "start", check_number("start", self.start, 0.0))
+        object.__setattr__(self, "length", check_length("length", self.length))
+        check_integer("pitch", self.pitch, 0, 127)
+        check_integer("velocity", self.velocity, 1, 127)
+        check_integer("channel", self.channel, 1, 16)
+
+
+@dataclass(frozen=True)
+class Tempo:
+    """Quarter notes per minute, and the time signature."""
+
+    bpm: float
+    numerator: int = 4
+    denominator: int = 4
+
+    def __post_init__(self) -> None:
+        check_number("bpm", self.bpm, 1.0, 960.0)
+        check_integer("numerator", self.numerator, 1, 255)
+        if check_integer("denominator", self.denominator, 1, 64).bit_count() != 1:
+            raise ValueError(f"denominator must be a power of two, not {self.denominator}")
+
+
+@dataclass(frozen=True)
+class TrackState:
+    name: str
+    volume_db: float  # SILENCE (-inf) when the fader is all the way down
+    pan: float  # -1 is left, 1 is right
+    muted: bool
+    soloed: bool
+
+
+@dataclass(frozen=True)
+class ItemState:
+    name: str
+    start: float
+    length: float
+    muted: bool
+
+
+@dataclass(frozen=True)
+class EffectParameter:
+    name: str
+    value: float  # from 0 to 1, whatever the parameter's unit
+    display: str  # as the effect shows it, such as "-6.0"
