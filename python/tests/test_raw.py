@@ -271,3 +271,12 @@ def test_a_batch_fails_when_what_was_read_has_changed():
         assert await reaper.TrackFX_GetCount(track) == 1
 
     run(test)
+
+
+def test_takes_sizes(tmp_path):
+    async def test(reaper):
+        assert await reaper.RecursiveCreateDirectory(str(tmp_path / "a" / "b"), 0) > 0
+        assert (tmp_path / "a" / "b").is_dir()
+        assert await reaper.RecursiveCreateDirectory("/proc/a", 0) == 0
+
+    run(test)

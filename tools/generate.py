@@ -32,6 +32,7 @@ SCALARS = {
     "double": ("Float64", "double"),
     "float": ("Float32", "float"),
     "INT64": ("Int64", "INT64"),
+    "size_t": ("UInt64", "size_t"),
 }
 # C pointer type -> Cap'n Proto interface. A handle is an ObjectRef (src/object_ref.hpp), looked up before every use.
 HANDLES = {
