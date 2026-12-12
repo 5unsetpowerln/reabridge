@@ -2082,4 +2082,15 @@ interface Reaper {
   getAudioAccessorSamples @680 (accessor :AudioAccessor, samplerate :Int32, numchannels :Int32, starttimeSec :Float64, numsamplesperchannel :Int32) -> (result :Int32, samplebuffer :List(Float64));
   # Get the start time of the audio that can be returned from this accessor. See CreateTakeAudioAccessor, CreateTrackAudioAccessor, DestroyAudioAccessor, AudioAccessorStateChanged, GetAudioAccessorEndTime, GetAudioAccessorSamples.
   getAudioAccessorStartTime @681 (accessor :AudioAccessor) -> (result :Float64);
+  # See PCM_Source_CreateFromFileEx.
+  pcmSourceCreateFromFile @682 (filename :Text) -> (result :PcmSource);
+  # Create a PCM_source from filename, and override pref of MIDI files being imported as in-project MIDI events.
+  pcmSourceCreateFromFileEx @683 (filename :Text, forcenoMidiImp :Bool) -> (result :PcmSource);
+  # Create a PCM_source from a "type" (use this if you're going to load its state via LoadState/ProjectStateContext).
+  # Valid types include "WAVE", "MIDI", or whatever plug-ins define as well.
+  pcmSourceCreateFromType @684 (sourcetype :Text) -> (result :PcmSource);
+  # Deletes a PCM_source -- be sure that you remove any project reference before deleting a source
+  pcmSourceDestroy @685 (src :PcmSource) -> ();
+  # Set media source of media item take. The old source will not be destroyed, it is the caller's responsibility to retrieve it and destroy it after. If source already exists in any project, it will be duplicated before being set. C/C++ code should not use this and instead use GetSetMediaItemTakeInfo() with P_SOURCE to manage ownership directly.
+  setMediaItemTakeSource @686 (take :MediaItemTake, source :PcmSource) -> (result :Bool);
 }

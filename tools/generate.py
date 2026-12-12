@@ -49,15 +49,14 @@ HANDLES = {
 CREATES = {
     "CreateTakeAudioAccessor": "DestroyAudioAccessor",
     "CreateTrackAudioAccessor": "DestroyAudioAccessor",
+    "PCM_Source_CreateFromFile": "PCM_Source_Destroy",
+    "PCM_Source_CreateFromFileEx": "PCM_Source_Destroy",
+    "PCM_Source_CreateFromType": "PCM_Source_Destroy",
 }
-# These hand over a source or free it, and nothing here keeps track of who owns one: a source freed or
-# given away while a take still plays it crashes REAPER. The sources of takes are only looked at.
+# Functions that change who destroys an object -> the function of src/object_ref.hpp that calls them and keeps track.
+# It takes the references in place of the pointers.
 CHANGES_OWNER = {
-    "PCM_Source_CreateFromFile",
-    "PCM_Source_CreateFromFileEx",
-    "PCM_Source_CreateFromType",
-    "PCM_Source_Destroy",
-    "SetMediaItemTake_Source",
+    "SetMediaItemTake_Source": "set_take_source",
 }
 # What the declarations leave out, as their descriptions in the header tell it.
 # Arrays REAPER fills: (function, parameter) -> how many elements, in terms of the function's other parameters.
@@ -135,8 +134,6 @@ def split_params(text):
 
 
 def classify(name, doc, ret, params_text):
-    if name in CHANGES_OWNER:
-        raise Unsupported("changes who owns a source")
     fn = Function(name=name, doc=doc, ret=re.sub(r"\s+", " ", ret).replace(" *", "*"))
     if fn.ret == "void":
         fn.ret_kind = "void"
@@ -453,6 +450,8 @@ def render_method(f):
             body.append(f"      const char* {v(p)} = nullptr;")
             args.append(f"&{v(p)}")
     call = f"::{f.name}({', '.join(args)})"
+    if f.name in CHANGES_OWNER:
+        call = f"{CHANGES_OWNER[f.name]}({', '.join(f'*{v(p)}Ref' if p.kind == 'in_handle' else a for p, a in zip(f.params, args, strict=True))})"
     returned = []
     if f.name in CREATES.values():
         # The handle owns the object, and calls the function itself.

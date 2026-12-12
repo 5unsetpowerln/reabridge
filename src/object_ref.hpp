@@ -38,6 +38,9 @@ class ObjectRef {
     // Destroys an owned object now.
     void destroy();
 
+    // Leaves the owned object to the project it has become a part of.
+    void release();
+
     bool owns() const { return destroy_ != nullptr; }
 
     // The present address of the object. Throws when it no longer exists, or
@@ -61,6 +64,10 @@ using Post = std::function<void(std::function<void()>)>;
 // Makes a reference that can be released on any thread: an owned object is
 // destroyed on the main thread.
 std::shared_ptr<ObjectRef> make_object_ref(const char *type, const Post &post);
+
+// SetMediaItemTake_Source, which gives an owned source to the take, and leaves
+// the one it replaces to its caller, here to be destroyed.
+bool set_take_source(ObjectRef &take, ObjectRef &source);
 
 // The address to pass to REAPER for a parameter given ref, where a missing one
 // is a null pointer if the parameter allows it.

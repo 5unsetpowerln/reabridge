@@ -411,3 +411,56 @@ def test_reads_samples(tmp_path, at_reaper):
 
     run(test)
     run(test)  # what the first connection left behind was destroyed after the track it was made from
+
+
+async def file_of(reaper, take):
+    source = await reaper.GetMediaItemTake_Source(take)
+    return None if source is None else os.path.basename((await reaper.GetMediaSourceFileName(source)).replace("\\", "/"))
+
+
+def test_gives_a_source_to_a_take(tmp_path, at_reaper):
+    for name in ("a.wav", "b.wav"):
+        steps(tmp_path / name)
+
+    async def test(reaper):
+        await reaper.InsertTrackAtIndex(0, False)
+        item = await reaper.AddMediaItemToTrack(await reaper.GetTrack(None, 0))
+        take = await reaper.AddTakeToMediaItem(item)
+        a = await reaper.PCM_Source_CreateFromFile(at_reaper(tmp_path / "a.wav"))
+        assert await reaper.GetMediaSourceLength(a) == (2.0, False)  # before it is in the project
+        assert await reaper.SetMediaItemTake_Source(take, a)
+        assert await file_of(reaper, take) == "a.wav"
+        with pytest.raises(capnp.KjException, match="REAPER destroys this object itself"):
+            await reaper.PCM_Source_Destroy(a)
+
+        b = await reaper.PCM_Source_CreateFromFileEx(at_reaper(tmp_path / "b.wav"), True)
+        assert await reaper.SetMediaItemTake_Source(take, b)
+        assert await file_of(reaper, take) == "b.wav"
+        with pytest.raises(capnp.KjException, match="no longer exists"):
+            await reaper.GetMediaSourceLength(a)
+
+        # A source a take has already is copied, so no two takes share one.
+        assert await reaper.SetMediaItemTake_Source(take, b)
+        assert await file_of(reaper, take) == "b.wav"
+        other = await reaper.AddTakeToMediaItem(item)
+        assert await reaper.SetMediaItemTake_Source(other, reaper.GetMediaItemTake_Source(take))
+        await reaper.DeleteTrack(reaper.GetTrack(None, 0))
+
+    run(test)
+
+
+def test_destroys_a_source_once(tmp_path, at_reaper):
+    steps(tmp_path / "steps.wav")
+
+    async def test(reaper):
+        source = await reaper.PCM_Source_CreateFromFile(at_reaper(tmp_path / "steps.wav"))
+        await reaper.PCM_Source_Destroy(source)
+        for function in (reaper.PCM_Source_Destroy, reaper.GetMediaSourceLength):
+            with pytest.raises(capnp.KjException, match="was destroyed"):
+                await function(source)
+        # REAPER makes a source of a file that does not exist, too.
+        missing = await reaper.PCM_Source_CreateFromFile(at_reaper(tmp_path / "missing.wav"))
+        assert (await reaper.GetMediaSourceLength(missing))[0] == 0
+        await reaper.PCM_Source_CreateFromType("MIDI")  # let go of at once
+
+    run(test)

@@ -59,6 +59,14 @@ void visit_objects(ReaProject *project, std::string_view type,
                 return;
     } else if (type == "MediaItem_Take*"sv) {
         each_take(visit);
+    } else if (type == "PCM_source*"sv) {
+        each_take([&](MediaItem_Take *take) {
+            PCM_source *source = GetMediaItemTake_Source(take);
+            for (; source; source = GetMediaSourceParent(source))
+                if (visit(source))
+                    return true;
+            return false;
+        });
     } else if (type == "TrackEnvelope*"sv) {
         bool found = each_track([&](MediaTrack *track) {
             for (int i = 0; i < CountTrackEnvelopes(track); ++i)
@@ -77,6 +85,26 @@ void visit_objects(ReaProject *project, std::string_view type,
     }
 }
 
+// Whether pointer is an object of type in project.
+bool exists(ReaProject *project, std::string_view type, void *pointer) {
+    // ValidatePtr2 goes on accepting a source it has seen after the source was
+    // replaced and destroyed.
+    if (type != "PCM_source*"sv)
+        return ValidatePtr2(project, pointer, type.data());
+    bool found = false;
+    visit_objects(project, type,
+                  [&](void *source) { return found = source == pointer; });
+    return found;
+}
+
+// The project that has the object of type at pointer, or null.
+ReaProject *project_of(std::string_view type, void *pointer) {
+    for (int i = 0; ReaProject *project = EnumProjects(i, nullptr, 0); ++i)
+        if (exists(project, type, pointer))
+            return project;
+    return nullptr;
+}
+
 } // namespace
 
 void ObjectRef::bind(void *pointer) {
@@ -85,14 +113,9 @@ void ObjectRef::bind(void *pointer) {
         project_ = static_cast<ReaProject *>(pointer);
         return;
     }
-    project_ = nullptr;
-    for (int i = 0; ReaProject *project = EnumProjects(i, nullptr, 0); ++i) {
-        if (ValidatePtr2(project, pointer, type_)) {
-            project_ = project;
-            guid_ = guid_of(type_, pointer);
-            return;
-        }
-    }
+    project_ = project_of(type_, pointer);
+    if (project_)
+        guid_ = guid_of(type_, pointer);
 }
 
 ObjectRef::~ObjectRef() {
@@ -114,6 +137,12 @@ void ObjectRef::destroy() {
     destroy_(std::exchange(pointer_, nullptr));
 }
 
+void ObjectRef::release() {
+    destroy_ = nullptr;
+    parent_ = nullptr;
+    bind(pointer_);
+}
+
 void *ObjectRef::get() {
     if (owns()) {
         KJ_REQUIRE(pointer_, "the object was destroyed", type_);
@@ -128,8 +157,7 @@ void *ObjectRef::get() {
                "the object no longer exists, nor its project", type_);
     if (type_ == "ReaProject*"sv)
         return pointer_;
-    if (ValidatePtr2(project_, pointer_, type_) &&
-        guid_of(type_, pointer_) == guid_)
+    if (exists(project_, type_, pointer_) && guid_of(type_, pointer_) == guid_)
         return pointer_;
 
     void *found = nullptr;
@@ -151,6 +179,20 @@ std::shared_ptr<ObjectRef> make_object_ref(const char *type, const Post &post) {
                 else
                     delete ref;
             }};
+}
+
+bool set_take_source(ObjectRef &take_ref, ObjectRef &source_ref) {
+    auto *take = static_cast<MediaItem_Take *>(take_ref.get());
+    auto *source = static_cast<PCM_source *>(source_ref.get());
+    PCM_source *replaced = GetMediaItemTake_Source(take);
+    if (!SetMediaItemTake_Source(take, source))
+        return false;
+    // REAPER gives the take a copy of a source that a project uses already.
+    if (source_ref.owns() && GetMediaItemTake_Source(take) == source)
+        source_ref.release();
+    if (replaced && !project_of("PCM_source*", replaced))
+        PCM_Source_Destroy(replaced);
+    return true;
 }
 
 void *address_of(const std::shared_ptr<ObjectRef> &ref, bool nullable) {
