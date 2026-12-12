@@ -243,18 +243,26 @@ def render_server(functions):
         "#include <string>",
         "#include <tuple>",
         "",
+        '#include "caller.hpp"',
         '#include "handles.hpp"',
         '#include "object_ref.hpp"',
-        '#include "main_thread.hpp"',
         '#include "reaper.capnp.h"',
         '#include "reaper_api.hpp"',
         "",
         "namespace reabridge {",
+        "",
+        "struct HandleSets {",
+        *(f"  HandleSet<rpc::{iface}> {handle_set(ctype)};" for ctype, iface in HANDLES.items()),
+        "};",
+        "",
+        "std::shared_ptr<HandleSets> make_handle_sets() { return std::make_shared<HandleSets>(); }",
+        "",
         "namespace {",
         "",
         "class ReaperServer final : public rpc::Reaper::Server {",
         "public:",
-        "  explicit ReaperServer(MainThread& main_thread) : main_thread_(main_thread) {}",
+        "  ReaperServer(std::unique_ptr<Caller> caller, std::shared_ptr<HandleSets> handles)",
+        "      : caller_(std::move(caller)), handles_(std::move(handles)) {}",
         "",
         "protected:",
     ]
@@ -262,17 +270,15 @@ def render_server(functions):
         out += render_method(f)
     out += [
         "private:",
-        "  MainThread& main_thread_;",
-    ]
-    out += [f"  HandleSet<rpc::{iface}> {iface[:1].lower() + iface[1:]}_;" for iface in HANDLES.values()]
-    out += [
+        "  std::unique_ptr<Caller> caller_;",
+        "  std::shared_ptr<HandleSets> handles_;",
         "};",
         "",
         "} // namespace",
         "",
-        "kj::Own<rpc::Reaper::Server> make_reaper_server(MainThread& main_thread)",
+        "kj::Own<rpc::Reaper::Server> make_reaper_server(std::unique_ptr<Caller> caller, std::shared_ptr<HandleSets> handles)",
         "{",
-        "  return kj::heap<ReaperServer>(main_thread);",
+        "  return kj::heap<ReaperServer>(std::move(caller), std::move(handles));",
         "}",
         "",
         "} // namespace reabridge",
@@ -282,7 +288,7 @@ def render_server(functions):
 
 def handle_set(ctype):
     iface = HANDLES[ctype]
-    return iface[:1].lower() + iface[1:] + "_"
+    return iface[:1].lower() + iface[1:]
 
 
 def v(p):
@@ -296,6 +302,15 @@ def render_method(f):
     o = [f"  kj::Promise<void> {f.method}({ctx} context) override", "  {"]
     o.append(f'    if (!::{f.name}) KJ_UNIMPLEMENTED("{f.name} is not in this version of REAPER");')
     o.append("    auto params = context.getParams();")
+    o.append(f'    auto turn = caller_->take_turn("{f.name}");')
+    o.append("    bool strict = caller_->strict();")
+    if f.ret_kind == "handle":
+        # Lets later calls use the handle before this one has run.
+        o.append(f'    auto resultRef = std::make_shared<ObjectRef>("{f.ret}");')
+        o.append(f"    rpc::{f.ret_capnp}::Client resultHandle = handles_->{handle_set(f.ret)}.wrap(resultRef);")
+        o.append(f"    capnp::PipelineBuilder<rpc::Reaper::{cap(f.method)}Results> pipeline;")
+        o.append("    pipeline.setResult(resultHandle);")
+        o.append("    context.setPipeline(pipeline.build());")
     captures = []
     for p in f.params:
         getter = f"params.get{cap(p.name)}()"
@@ -322,7 +337,7 @@ def render_method(f):
             continue
         captures.append(v(p))
     for p in handles:
-        o.append(f"    auto {v(p)}Handle = {handle_set(p.handle)}.resolve(params.has{cap(p.name)}()")
+        o.append(f"    auto {v(p)}Handle = handles_->{handle_set(p.handle)}.resolve(params.has{cap(p.name)}()")
         o.append(f"        ? kj::Maybe<rpc::{p.capnp_type}::Client>(params.get{cap(p.name)}()) : nullptr);")
 
     # The call itself, on the main thread.
@@ -376,6 +391,8 @@ def render_method(f):
     else:
         body.append(f"      {f.ret_cxx} result = {call};")
         returned.append("result")
+    if f.ret_kind != "void":
+        body.append(f'      check_result(strict, "{f.name}", result);')
     for p in f.outputs():
         if p.kind == "out_cstr":
             returned.append(f"std::string({v(p)} ? {v(p)} : \"\")")
@@ -385,7 +402,8 @@ def render_method(f):
 
     run_captures = ", ".join([f"{n} = kj::mv({n})" for n in captures] + [v(p) + "Ref" for p in handles]
                              + (["resultRef"] if f.ret_kind == "handle" else []))
-    run = [f"main_thread_.run([{run_captures}]() mutable {{"] + body + ["    })"]
+    run_captures = ", ".join(filter(None, ["strict", run_captures]))
+    run = [f"run_in(*turn, [{run_captures}]() mutable {{"] + body + ["    })"]
 
     # Writing the results, back on the server thread.
     write = []
@@ -401,17 +419,16 @@ def render_method(f):
         if kind == "text" and name == "result":
             write.append(f"      if ({value}) results.setResult(*{value});")
         elif kind == "handle":
-            write.append(f"      if ({value}) results.setResult({handle_set(f.ret)}.wrap(resultRef));")
+            write.append(f"      if ({value}) results.setResult(resultHandle);")
         else:
             write.append(f"      results.set{cap(name)}({value});")
 
     result_ref = ["resultRef"] if f.ret_kind == "handle" else []
-    if result_ref:
-        o.append(f'    auto resultRef = std::make_shared<ObjectRef>("{f.ret}");')
-    then = [f".then([{', '.join(['this', 'context'] + result_ref)}](auto out) mutable {{"] + write + ["    });"]
+    result_handle = ["resultHandle"] if result_ref else []
+    then = [f".then([{', '.join(['context'] + result_handle)}](auto out) mutable {{"] + write + ["    });"]
     if handles:
         o.append(f"    return kj::joinPromises(kj::arr({', '.join('kj::mv(' + v(p) + 'Handle)' for p in handles)}))")
-        o.append(f"        .then([this, {', '.join(captures + result_ref + ['context'])}](kj::Array<std::shared_ptr<ObjectRef>> handles) mutable {{")
+        o.append(f"        .then([{', '.join(['turn', 'strict'] + captures + result_ref)}](kj::Array<std::shared_ptr<ObjectRef>> handles) mutable {{")
         for i, p in enumerate(handles):
             o.append(f"      auto {v(p)}Ref = kj::mv(handles[{i}]);")
         o.append("      return " + run[0])

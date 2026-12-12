@@ -3,7 +3,7 @@
 Every function of REAPER's API that the plug-in serves is a method of Reaper under its C name, and
 takes the parameters the C function reads, in the same order:
 
-    async with reabridge.connect() as reaper:
+    async with raw.connect() as reaper:
         track = await reaper.GetTrack(None, 0)
         ok, name = await reaper.GetTrackName(track)
 
@@ -24,7 +24,7 @@ from typing import Any
 
 import capnp
 
-from . import naming
+from .. import naming
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 47800
@@ -32,9 +32,9 @@ DEFAULT_PORT = 47800
 
 @functools.cache
 def load_schema():
-    """The Cap'n Proto schema of the plug-in's interface, shipped with this package."""
+    """The Cap'n Proto schema of the plug-in's entry point, shipped with this package."""
     pycapnp_dir = os.path.dirname(os.path.dirname(capnp.__file__))
-    return capnp.load(str(Path(__file__).with_name("reaper.capnp")), imports=[pycapnp_dir])
+    return capnp.load(str(Path(__file__).with_name("bridge.capnp")), imports=[pycapnp_dir])
 
 
 class Handle:
@@ -51,7 +51,7 @@ class Handle:
         self.capability = capability
 
     def __repr__(self) -> str:
-        return f"<reabridge.Handle {self.kind}>"
+        return f"<reabridge.raw.Handle {self.kind}>"
 
 
 class Call:
@@ -121,7 +121,7 @@ class _Method:
         return values[0] if len(values) == 1 else tuple(values)
 
     def __repr__(self) -> str:
-        return f"<reabridge function {self.c_name}({', '.join(p[0] for p in self._params)})>"
+        return f"<reabridge.raw function {self.c_name}({', '.join(p[0] for p in self._params)})>"
 
 
 def _field(field: Any, interfaces: dict[int, str]) -> tuple[str, str, str | None, bool]:
@@ -137,18 +137,17 @@ def _capability(value: Any) -> Any:
         return value.capability
     if isinstance(value, Call):
         return value._pipelined_handle()
-    raise TypeError(f"expected a reabridge.Handle or a pending Call, not {type(value).__name__}")
+    raise TypeError(f"expected a reabridge.raw.Handle or a pending Call, not {type(value).__name__}")
 
 
 class Reaper:
-    """A connection to the plug-in, whose attributes are the functions of REAPER's API."""
+    """REAPER's API, whose functions are the attributes of this object."""
 
     def __init__(self, client: Any):
-        schema = load_schema()
         self._client = client
-        self._methods = schema.Reaper.schema.methods
+        self._methods = _reaper_schema().Reaper.schema.methods
         self._interfaces = {
-            getattr(schema, name).schema.node.id: name
+            getattr(_reaper_schema(), name).schema.node.id: name
             for name in ("ReaProject", "MediaTrack", "MediaItem", "MediaItemTake", "TrackEnvelope")
         }
 
@@ -163,13 +162,52 @@ class Reaper:
         return method
 
 
+class Batch:
+    """Calls that run together, with nothing the user or another client does in between.
+
+    Calls on attempt and require are recorded in order, and skipped once one has failed. require
+    also fails the batch when a function returns False, None or a negative number. Calls on cleanup
+    run in any case after those, and calls on recovery last and only if the batch failed. Their
+    answers arrive once run() has been called, so do not await them before.
+    """
+
+    def __init__(self, client: Any, recorders: Any):
+        self._client = client
+        self.attempt = Reaper(recorders.attempt)
+        self.require = Reaper(recorders.require)
+        self.cleanup = Reaper(recorders.cleanup)
+        self.recovery = Reaper(recorders.recovery)
+
+    async def run(self) -> None:
+        """Runs the recorded calls, and raises what made them fail."""
+        await self._client.run()
+
+
+class Connection(Reaper):
+    """A connection to the plug-in, which calls REAPER's functions one by one or in a Batch."""
+
+    def __init__(self, bridge: Any):
+        super().__init__(bridge.reaper().reaper)
+        self._bridge = bridge
+
+    async def batch(self) -> Batch:
+        batch = (await self._bridge.batch()).batch
+        return Batch(batch, await batch.calls())
+
+
+@functools.cache
+def _reaper_schema():
+    pycapnp_dir = os.path.dirname(os.path.dirname(capnp.__file__))
+    return capnp.load(str(Path(__file__).with_name("reaper.capnp")), imports=[pycapnp_dir])
+
+
 @contextlib.asynccontextmanager
-async def connect(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> AsyncIterator[Reaper]:
+async def connect(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> AsyncIterator[Connection]:
     """Connects to the plug-in, running pycapnp's event loop for as long as the connection is open."""
     async with capnp.kj_loop():
         stream = await capnp.AsyncIoStream.create_connection(host, port)
         client = capnp.TwoPartyClient(stream)
         try:
-            yield Reaper(client.bootstrap().cast_as(load_schema().Reaper))
+            yield Connection(client.bootstrap().cast_as(load_schema().Bridge))
         finally:
             stream.close()

@@ -1,7 +1,8 @@
 # reabridge
 
 A REAPER extension plug-in that exposes REAPER's API to other processes over
-[Cap'n Proto RPC](https://capnproto.org/rpc.html). The interface is `schema/reaper.capnp`.
+[Cap'n Proto RPC](https://capnproto.org/rpc.html). The entry point is `schema/bridge.capnp`, and
+REAPER's functions are in `schema/reaper.capnp`.
 
 ## The interface
 
@@ -27,10 +28,16 @@ Every call runs on REAPER's main thread, which on Linux wakes about every 10 ms.
 waiting for each other's answers run in the same wake-up, and capabilities a call returns can be
 passed to further calls before the answer arrives (promise pipelining).
 
+REAPER does other work between calls, so the user or another client may act there, and a client
+may vanish halfway. `Bridge.batch` makes a batch instead: it records calls made on ordinary
+`Reaper` capabilities and runs them in one go, or not at all when the client goes away first. A
+batch stops at its first failure, and has calls that clean up in any case and calls that recover
+from a failure. Avoid functions that open a dialog in one: REAPER does other work while it is open.
+
 ## Clients
 
-`python/` is the Python SDK: an asyncio client that calls REAPER's API by its C names
-(`await reaper.GetTrackName(track)`). See `python/README.md`.
+`python/` is the Python SDK. `reabridge.raw` is an asyncio client that calls REAPER's API by its C
+names (`await reaper.GetTrackName(track)`). See `python/README.md`.
 
 The plug-in listens on `127.0.0.1:47800`, or on the address in the environment variable
 `REABRIDGE_LISTEN` when REAPER starts.

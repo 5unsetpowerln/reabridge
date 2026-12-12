@@ -5,6 +5,17 @@ namespace {
 
 constexpr UINT wake_message = WM_USER + 0x52b;
 
+class PostingTurn final : public Caller::Turn {
+  public:
+    explicit PostingTurn(MainThread &main_thread) : main_thread_(main_thread) {}
+    void run(Job job) override {
+        main_thread_.post([job = std::move(job)] { job(nullptr); });
+    }
+
+  private:
+    MainThread &main_thread_;
+};
+
 } // namespace
 
 MainThread::MainThread(REAPER_PLUGIN_HINSTANCE instance, HWND main_window) {
@@ -25,6 +36,10 @@ void MainThread::post(std::function<void()> job) {
     // One wake-up drains every job queued until then.
     if (was_empty)
         PostMessage(window_, wake_message, 0, reinterpret_cast<LPARAM>(this));
+}
+
+std::shared_ptr<Caller::Turn> MainThread::take_turn() {
+    return std::make_shared<PostingTurn>(*this);
 }
 
 void MainThread::drain() {

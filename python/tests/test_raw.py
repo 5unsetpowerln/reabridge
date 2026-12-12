@@ -5,17 +5,17 @@ import os
 
 import pytest
 
-import reabridge
+from reabridge import raw
 
-HOST = os.environ.get("REABRIDGE_HOST", reabridge.client.DEFAULT_HOST)
-PORT = int(os.environ.get("REABRIDGE_PORT", reabridge.client.DEFAULT_PORT))
+HOST = os.environ.get("REABRIDGE_HOST", raw.client.DEFAULT_HOST)
+PORT = int(os.environ.get("REABRIDGE_PORT", raw.client.DEFAULT_PORT))
 
 
 def run(test):
     """Runs test(reaper) on a fresh connection to a project without tracks."""
 
     async def main():
-        async with reabridge.connect(HOST, PORT) as reaper:
+        async with raw.connect(HOST, PORT) as reaper:
             for i in reversed(range(await reaper.CountTracks(None))):
                 await reaper.DeleteTrack(reaper.GetTrack(None, i))
             return await test(reaper)
@@ -34,7 +34,7 @@ def test_creates_and_names_a_track():
     async def test(reaper):
         await reaper.InsertTrackAtIndex(0, True)
         track = await reaper.GetTrack(None, 0)
-        assert isinstance(track, reabridge.Handle) and track.kind == "MediaTrack"
+        assert isinstance(track, raw.Handle) and track.kind == "MediaTrack"
         assert await reaper.GetSetMediaTrackInfo_String(track, "P_NAME", "drums", True) == (True, "drums")
         assert await reaper.GetTrackName(track) == (True, "drums")
         assert await reaper.CountTracks(None) == 1
@@ -148,5 +148,91 @@ def test_rejects_a_function_it_does_not_serve():
             reaper.NoSuchFunction
         with pytest.raises(TypeError):
             reaper.GetTrack(None, 0, 1)
+
+    run(test)
+
+
+def test_a_batch_uses_handles_its_own_calls_return():
+    async def test(reaper):
+        batch = await reaper.batch()
+        batch.attempt.InsertTrackAtIndex(0, True)
+        track = batch.require.GetTrack(None, 0)
+        item = batch.require.CreateNewMIDIItemInProj(track, 0.0, 1.0, False)
+        batch.require.MIDI_InsertNote(batch.require.GetActiveTake(item), False, False, 0, 480, 0, 60, 100, False)
+        batch.require.GetSetMediaTrackInfo_String(track, "P_NAME", "batched", True)
+        assert await reaper.CountTracks(None) == 0
+        await batch.run()
+        assert await reaper.GetTrackName(await track) == (True, "batched")
+        take = await reaper.GetActiveTake(await item)
+        assert (await reaper.MIDI_CountEvts(take))[1] == 1
+        with pytest.raises(Exception, match="already run"):
+            await batch.run()
+
+    run(test)
+
+
+@pytest.mark.parametrize("failure", ["missing handle", "reported by REAPER", "wrong argument"])
+def test_a_failed_batch_skips_the_rest_and_recovers(failure):
+    async def test(reaper):
+        batch = await reaper.batch()
+        batch.attempt.InsertTrackAtIndex(0, True)
+        match failure:
+            case "missing handle":
+                bad = batch.attempt.GetTrackName(batch.attempt.GetTrack(None, 99))
+            case "reported by REAPER":
+                bad = batch.require.TrackFX_AddByName(batch.require.GetTrack(None, 0), "no such effect", False, -1)
+            case "wrong argument":
+                bad = batch.attempt.GetTrackName(None)
+        skipped = batch.attempt.InsertTrackAtIndex(0, True)
+        cleanup = batch.cleanup.CountTracks(None)
+        batch.recovery.DeleteTrack(batch.recovery.GetTrack(None, 0))
+        with pytest.raises(Exception, match="TrackFX_AddByName" if failure == "reported by REAPER" else "GetTrackName"):
+            await batch.run()
+        with pytest.raises(Exception):
+            await bad
+        with pytest.raises(Exception, match="skipped"):
+            await skipped
+        assert await cleanup == 1
+        assert await reaper.CountTracks(None) == 0
+
+    run(test)
+
+
+def test_a_batch_that_is_never_run_does_nothing():
+    async def test(reaper):
+        batch = await reaper.batch()
+        batch.attempt.Undo_BeginBlock2(None)
+        batch.attempt.InsertTrackAtIndex(0, True)
+
+    run(test)
+
+    async def check(reaper):
+        before = await reaper.CountTracks(None)
+        await reaper.Undo_BeginBlock2(None)
+        await reaper.InsertTrackAtIndex(0, True)
+        await reaper.Undo_EndBlock2(None, "undo still works", -1)
+        assert before == 0 and await reaper.Undo_CanUndo2(None) == "undo still works"
+
+    run(check)
+
+
+def test_nothing_comes_between_the_calls_of_a_batch():
+    async def test(reaper):
+        async def read_while_others_write(api, run=None):
+            """Sets the tempo once and reads it many times, while other calls keep changing it."""
+            api.SetCurrentBPM(None, 200.0, False)
+            tempos = []
+            for _ in range(50):
+                tempos.append(api.Master_GetTempo())
+                reaper.SetCurrentBPM(None, 60.0, False)
+                await asyncio.sleep(0)
+            if run:
+                await run()
+            return {round(tempo) for tempo in await asyncio.gather(*tempos)}
+
+        assert await read_while_others_write(reaper) != {200}  # the writes do get in between
+        for _ in range(20):
+            batch = await reaper.batch()
+            assert await read_while_others_write(batch.attempt, batch.run) == {200}
 
     run(test)

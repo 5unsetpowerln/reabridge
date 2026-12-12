@@ -1,0 +1,86 @@
+#pragma once
+
+#include <exception>
+#include <functional>
+#include <memory>
+#include <string>
+#include <type_traits>
+
+#include <kj/async.h>
+#include <kj/debug.h>
+
+namespace reabridge {
+
+// A call to REAPER, to be run once on the main thread. Given a reason to skip
+// it, it answers its client with that instead of running. Returns what made it
+// fail, if anything.
+using Job =
+    std::function<kj::Maybe<kj::Exception>(kj::Maybe<const kj::Exception &>)>;
+
+// Decides when the calls that arrive at a Reaper capability run. Used on the
+// RPC thread.
+class Caller {
+  public:
+    // The place of one call among the others, taken when the call arrives,
+    // before its handles are resolved. Destroying it without having run
+    // anything means the call could not be prepared.
+    class Turn {
+      public:
+        virtual ~Turn() = default;
+        virtual void run(Job job) = 0;
+    };
+
+    virtual ~Caller() = default;
+    virtual std::shared_ptr<Turn> take_turn(const char *function) = 0;
+
+    // Whether a failure REAPER reports through a return value is an error.
+    virtual bool strict() const = 0;
+};
+
+// Runs f in turn, and resolves in the calling thread's event loop with what f
+// returns or rejects with what it throws.
+template <typename F>
+auto run_in(Caller::Turn &turn, F f) -> kj::Promise<std::invoke_result_t<F>> {
+    using Result = std::invoke_result_t<F>;
+    auto paf = kj::newPromiseAndCrossThreadFulfiller<Result>();
+    // std::function copies what it holds, and neither of these can be copied.
+    auto fulfiller =
+        std::make_shared<kj::Own<kj::CrossThreadPromiseFulfiller<Result>>>(
+            kj::mv(paf.fulfiller));
+    auto function = std::make_shared<F>(std::move(f));
+    turn.run([function, fulfiller](kj::Maybe<const kj::Exception &> skipped)
+                 -> kj::Maybe<kj::Exception> {
+        KJ_IF_MAYBE (reason, skipped) {
+            (*fulfiller)->reject(kj::cp(*reason));
+            return nullptr;
+        }
+        auto fail = [&](kj::Exception e) -> kj::Maybe<kj::Exception> {
+            (*fulfiller)->reject(kj::cp(e));
+            return kj::mv(e);
+        };
+        try {
+            (*fulfiller)->fulfill((*function)());
+            return nullptr;
+        } catch (const kj::Exception &e) {
+            return fail(kj::cp(e));
+        } catch (const std::exception &e) {
+            return fail(KJ_EXCEPTION(FAILED, e.what()));
+        }
+    });
+    return kj::mv(paf.promise);
+}
+
+// Throws when strict and result is how REAPER's functions report failure.
+template <typename T>
+void check_result(bool strict, const char *function, const T &result) {
+    bool failed = false;
+    if constexpr (std::is_same_v<T, bool>)
+        failed = !result;
+    else if constexpr (std::is_same_v<T, int>)
+        failed = result < 0;
+    else if constexpr (std::is_pointer_v<T>)
+        failed = result == nullptr;
+    KJ_REQUIRE(!(strict && failed), "REAPER reported a failure", function);
+}
+
+} // namespace reabridge

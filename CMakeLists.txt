@@ -11,12 +11,14 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 set(GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
 set(REAPER_SCHEMA ${CMAKE_CURRENT_SOURCE_DIR}/schema/reaper.capnp)
+set(BRIDGE_SCHEMA ${CMAKE_CURRENT_SOURCE_DIR}/schema/bridge.capnp)
 add_custom_command(
   OUTPUT ${GENERATED_DIR}/reaper.capnp.h ${GENERATED_DIR}/reaper.capnp.c++
+         ${GENERATED_DIR}/bridge.capnp.h ${GENERATED_DIR}/bridge.capnp.c++
   COMMAND ${CMAKE_COMMAND} -E make_directory ${GENERATED_DIR}
   COMMAND capnp_tool compile -I${CAPNP_SCHEMA_INCLUDE_DIR} --src-prefix=${CMAKE_CURRENT_SOURCE_DIR}/schema
-          -o$<TARGET_FILE:capnpc_cpp>:${GENERATED_DIR} ${REAPER_SCHEMA}
-  DEPENDS ${REAPER_SCHEMA} capnp_tool capnpc_cpp
+          -o$<TARGET_FILE:capnpc_cpp>:${GENERATED_DIR} ${REAPER_SCHEMA} ${BRIDGE_SCHEMA}
+  DEPENDS ${REAPER_SCHEMA} ${BRIDGE_SCHEMA} capnp_tool capnpc_cpp
 )
 
 set(REAPER_API_HEADER ${REAPER_SDK_INCLUDE_DIR}/reaper_plugin_functions.h)
@@ -30,10 +32,12 @@ add_custom_command(
 
 add_library(reaper_reabridge SHARED
   src/plugin.cpp
+  src/batch.cpp
   src/main_thread.cpp
   src/object_ref.cpp
   src/rpc_server.cpp
   ${GENERATED_DIR}/reaper.capnp.c++
+  ${GENERATED_DIR}/bridge.capnp.c++
   ${GENERATED_DIR}/reaper_server.cpp
 )
 # REAPER loads only extension plug-ins whose file name starts with "reaper_".

@@ -1,15 +1,14 @@
 #pragma once
 
 #include <deque>
-#include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <type_traits>
 
 #include <kj/async.h>
-#include <kj/debug.h>
 
+#include "caller.hpp"
 #include "reaper_plugin.h"
 
 namespace reabridge {
@@ -32,27 +31,11 @@ class MainThread {
     // loop, with what f returns or rejects with what it throws.
     template <typename F>
     auto run(F f) -> kj::Promise<std::invoke_result_t<F>> {
-        using Result = std::invoke_result_t<F>;
-        auto paf = kj::newPromiseAndCrossThreadFulfiller<Result>();
-        post([f = std::move(f),
-              fulfiller = std::make_shared<
-                  kj::Own<kj::CrossThreadPromiseFulfiller<Result>>>(
-                  kj::mv(paf.fulfiller))]() mutable {
-            try {
-                if constexpr (std::is_void_v<Result>) {
-                    f();
-                    (*fulfiller)->fulfill();
-                } else {
-                    (*fulfiller)->fulfill(f());
-                }
-            } catch (const kj::Exception &e) {
-                (*fulfiller)->reject(kj::cp(e));
-            } catch (const std::exception &e) {
-                (*fulfiller)->reject(KJ_EXCEPTION(FAILED, e.what()));
-            }
-        });
-        return kj::mv(paf.promise);
+        return run_in(*take_turn(), std::move(f));
     }
+
+    // A turn whose call is a job of its own.
+    std::shared_ptr<Caller::Turn> take_turn();
 
   private:
     static INT_PTR CALLBACK window_proc(HWND window, UINT message,

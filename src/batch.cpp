@@ -1,0 +1,187 @@
+#include "batch.hpp"
+
+#include <deque>
+
+#include "caller.hpp"
+#include "main_thread.hpp"
+
+namespace reabridge {
+namespace {
+
+// Calls in the order they arrived. Filled on the RPC thread, then run on the
+// main thread once nothing is added any more.
+struct Recording {
+    struct Step {
+        const char *function;
+        Job job; // empty when the call could not be prepared
+    };
+
+    std::deque<Step> calls;
+    std::deque<Step> cleanup;
+    std::deque<Step> recovery;
+
+    bool closed = false;
+    int unprepared = 0; // calls that took a turn and have not used it
+    kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> prepared;
+
+    // Resolves once every recorded call is prepared. No call can be added
+    // after this.
+    kj::Promise<void> close() {
+        KJ_REQUIRE(!closed, "the batch was already run");
+        closed = true;
+        if (unprepared == 0)
+            return kj::READY_NOW;
+        auto paf = kj::newPromiseAndFulfiller<void>();
+        prepared = kj::mv(paf.fulfiller);
+        return kj::mv(paf.promise);
+    }
+
+    void run();
+};
+
+kj::Maybe<kj::Exception> run_step(Recording::Step &step) {
+    if (!step.job)
+        return KJ_EXCEPTION(FAILED, "a call of the batch had a bad argument",
+                            step.function);
+    auto failure = step.job(nullptr);
+    KJ_IF_MAYBE (e, failure) {
+        e->setDescription(kj::str(step.function, ": ", e->getDescription()));
+    }
+    return failure;
+}
+
+void skip_step(Recording::Step &step, const kj::Exception &reason) {
+    if (step.job)
+        step.job(reason);
+}
+
+void Recording::run() {
+    kj::Maybe<kj::Exception> failure;
+    auto run_all = [&](std::deque<Step> &steps) {
+        for (auto &step : steps) {
+            auto failed = run_step(step);
+            if (failure == nullptr)
+                failure = kj::mv(failed);
+        }
+    };
+
+    for (auto &step : calls) {
+        if (failure == nullptr)
+            failure = run_step(step);
+        else
+            skip_step(step, KJ_EXCEPTION(FAILED, "skipped, as an earlier call "
+                                                 "of the batch failed"));
+    }
+    run_all(cleanup);
+    if (failure == nullptr) {
+        for (auto &step : recovery)
+            skip_step(step,
+                      KJ_EXCEPTION(FAILED, "not run, as the batch succeeded"));
+        return;
+    }
+    run_all(recovery);
+    KJ_IF_MAYBE (e, failure) {
+        kj::throwFatalException(kj::mv(*e));
+    }
+}
+
+class RecordingCaller final : public Caller {
+  public:
+    RecordingCaller(std::shared_ptr<Recording> recording,
+                    std::deque<Recording::Step> Recording::*steps, bool strict)
+        : recording_(std::move(recording)), steps_(steps), strict_(strict) {}
+
+    std::shared_ptr<Turn> take_turn(const char *function) override {
+        KJ_REQUIRE(!recording_->closed, "the batch was already run", function);
+        auto &steps = (*recording_).*steps_;
+        steps.push_back({function, {}});
+        ++recording_->unprepared;
+        return std::make_shared<RecordedTurn>(recording_, steps.back());
+    }
+
+    bool strict() const override { return strict_; }
+
+  private:
+    class RecordedTurn final : public Turn {
+      public:
+        // A deque keeps its elements in place while others are added.
+        RecordedTurn(std::shared_ptr<Recording> recording,
+                     Recording::Step &step)
+            : recording_(std::move(recording)), step_(step) {}
+        ~RecordedTurn() override { use(); }
+
+        void run(Job job) override {
+            step_.job = std::move(job);
+            use();
+        }
+
+      private:
+        void use() {
+            if (!recording_)
+                return;
+            auto recording = std::move(recording_);
+            recording_ = nullptr;
+            if (--recording->unprepared == 0)
+                KJ_IF_MAYBE (f, recording->prepared) {
+                    (*f)->fulfill();
+                }
+        }
+
+        std::shared_ptr<Recording> recording_;
+        Recording::Step &step_;
+    };
+
+    std::shared_ptr<Recording> recording_;
+    std::deque<Recording::Step> Recording::*steps_;
+    bool strict_;
+};
+
+class BatchServer final : public rpc::Batch::Server {
+  public:
+    BatchServer(MainThread &main_thread, std::shared_ptr<HandleSets> handles)
+        : main_thread_(main_thread), handles_(std::move(handles)) {}
+
+  protected:
+    kj::Promise<void> calls(CallsContext context) override {
+        auto results = context.getResults();
+        results.setAttempt(record(&Recording::calls, false));
+        results.setRequire(record(&Recording::calls, true));
+        results.setCleanup(record(&Recording::cleanup, false));
+        results.setRecovery(record(&Recording::recovery, false));
+        return kj::READY_NOW;
+    }
+
+    kj::Promise<void> run(RunContext) override {
+        return recording_->close().then(
+            [&main_thread = main_thread_, recording = recording_] {
+                return main_thread
+                    .run([recording] {
+                        recording->run();
+                        return true;
+                    })
+                    .ignoreResult();
+            });
+    }
+
+  private:
+    rpc::Reaper::Client record(std::deque<Recording::Step> Recording::*steps,
+                               bool strict) {
+        return make_reaper_server(
+            std::make_unique<RecordingCaller>(recording_, steps, strict),
+            handles_);
+    }
+
+    MainThread &main_thread_;
+    std::shared_ptr<HandleSets> handles_;
+    std::shared_ptr<Recording> recording_ = std::make_shared<Recording>();
+};
+
+} // namespace
+
+kj::Own<rpc::Batch::Server>
+make_batch_server(MainThread &main_thread,
+                  std::shared_ptr<HandleSets> handles) {
+    return kj::heap<BatchServer>(main_thread, std::move(handles));
+}
+
+} // namespace reabridge
