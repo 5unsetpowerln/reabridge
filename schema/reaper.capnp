@@ -10,6 +10,7 @@ interface MediaTrack {}
 interface MediaItem {}
 interface MediaItemTake {}
 interface TrackEnvelope {}
+interface PcmSource {}
 
 struct OptionalInt32 { value @0 :Int32; }
 struct OptionalUInt32 { value @0 :UInt32; }
@@ -1995,4 +1996,31 @@ interface Reaper {
   trackFXGetFXGUID @643 (track :MediaTrack, fx :Int32) -> (result :Text);
   # returns positive value on success, 0 on failure.
   recursiveCreateDirectory @644 (path :Text, ignored :UInt64) -> (result :Int32);
+  # Calculates loudness statistics of media via dry run render. Statistics will be displayed to the user; call GetSetProjectInfo_String("RENDER_STATS") to retrieve via API. Returns 1 if loudness was calculated successfully, -1 if user canceled the dry run render.
+  calcMediaSrcLoudness @645 (mediasource :PcmSource) -> (result :Int32);
+  # Calculate normalize adjustment for source media. normalizeTo: 0=LUFS-I, 1=RMS-I, 2=peak, 3=true peak, 4=LUFS-M max, 5=LUFS-S max. normalizeTarget: dBFS or LUFS value. normalizeStart, normalizeEnd: time bounds within source media for normalization calculation. If normalizationStart=0 and normalizationEnd=0, the full duration of the media will be used for the calculation.
+  calculateNormalization @646 (source :PcmSource, normalizeTo :Int32, normalizeTarget :Float64, normalizeStart :Float64, normalizeEnd :Float64) -> (result :Float64);
+  # Get text-based metadata from a media file for a given identifier. Call with identifier="" to list all identifiers contained in the file, separated by newlines. May return "[Binary data]" for metadata that REAPER doesn't handle.
+  getMediaFileMetadata @647 (mediaSource :PcmSource, identifier :Text) -> (result :Int32, buf :Text);
+  # Get media source of media item take
+  getMediaItemTakeSource @648 (take :MediaItemTake) -> (result :PcmSource);
+  # Copies the media source filename to filenamebuf. Note that in-project MIDI media sources have no associated filename. See GetMediaSourceParent.
+  getMediaSourceFileName @649 (source :PcmSource) -> (filenamebuf :Text);
+  # Returns the length of the source media. If the media source is beat-based, the length will be in quarter notes, otherwise it will be in seconds.
+  getMediaSourceLength @650 (source :PcmSource) -> (result :Float64, lengthIsQN :Bool);
+  # Returns the number of channels in the source media.
+  getMediaSourceNumChannels @651 (source :PcmSource) -> (result :Int32);
+  # Returns the parent source, or NULL if src is the root source. This can be used to retrieve the parent properties of sections or reversed sources for example.
+  getMediaSourceParent @652 (src :PcmSource) -> (result :PcmSource);
+  # Returns the sample rate. MIDI source media will return zero.
+  getMediaSourceSampleRate @653 (source :PcmSource) -> (result :Int32);
+  # copies the media source type ("WAV", "MIDI", etc) to typebuf
+  getMediaSourceType @654 (source :PcmSource) -> (typebuf :Text);
+  getSubProjectFromSource @655 (src :PcmSource) -> (result :ReaProject);
+  # finds the playrate and target length to insert this item stretched to a round power-of-2 number of bars, between 1/8 and 256
+  getTempoMatchPlayRate @656 (source :PcmSource, srcscale :Float64, position :Float64, mult :Float64) -> (result :Bool, rate :Float64, targetlen :Float64);
+  # Calls and returns PCM_source::PeaksBuild_Begin() if mode=0, PeaksBuild_Run() if mode=1, and PeaksBuild_Finish() if mode=2. Normal use is to call PCM_Source_BuildPeaks(src,0), and if that returns nonzero, call PCM_Source_BuildPeaks(src,1) periodically until it returns zero (it returns the percentage of the file remaining), then call PCM_Source_BuildPeaks(src,2) to finalize. If PCM_Source_BuildPeaks(src,0) returns zero, then no further action is necessary.
+  pcmSourceBuildPeaks @657 (src :PcmSource, mode :Int32) -> (result :Int32);
+  # If a section/reverse block, retrieves offset/len/reverse. return true if success
+  pcmSourceGetSectionInfo @658 (src :PcmSource) -> (result :Bool, offs :Float64, len :Float64, rev :Bool);
 }

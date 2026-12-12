@@ -32,6 +32,9 @@ lower camel case (`GetTrackName` becomes `getTrackName`); the naming rules are i
   since REAPER reuses the addresses of deleted objects: it never reaches another object, follows
   its own through undo and redo, and fails the call when the object no longer exists. Projects have
   no GUID, so one is only checked to be open. A missing project means the current one.
+- The media sources of takes are capabilities too. They have no GUID either, so one is only checked to
+  be in use in its project; get it from the take each time. Functions that create, free or replace a
+  source are left out, as a mistake there crashes REAPER.
 - A function is left out when the direction or the type of a parameter cannot be told from the
   header (window handles, LICE bitmaps, callbacks and so on). `mise run generate` lists them.
 - The schema is committed, and an ordinal never changes once given. The build fails when the
@@ -87,6 +90,9 @@ for them, with its own settings (`reaper.exe -newinst -cfgfile <full path of a r
 ```sh
 REABRIDGE_HOST=<address> .dev/venv/bin/pytest python --basetemp=/mnt/c/<empty directory>
 ```
+
+When another REAPER runs on that Windows, give the one for the tests a port of its own with
+`REABRIDGE_LISTEN`, and pytest the same one in `REABRIDGE_PORT`.
 
 The headless REAPER runs on the virtual display `:99` (override with `REABRIDGE_DISPLAY`).
 Its resource directory, home directory and logs live under `.dev/`, so nothing is written

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import math
 import os
 from collections import Counter
 from collections.abc import AsyncIterator, Callable
@@ -14,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 import capnp
 
 from . import files, raw
-from .values import SILENCE, EffectParameter, Error, ItemState, Note, Tempo, TrackState, error_from, is_outdated
+from .values import Audio, EffectParameter, Error, ItemState, Note, Tempo, TrackState, error_from, is_outdated, to_db
 
 if TYPE_CHECKING:
     from .edit import Edit
@@ -51,7 +50,7 @@ class _Object:
         return self._handle
 
 
-class Track(_Object):
+class _AnyTrack(_Object):
     async def read(self) -> TrackState:
         track = self._existing()
 
@@ -60,10 +59,24 @@ class Track(_Object):
             return [r.GetSetMediaTrackInfo_String(track, "P_NAME", "", False), *values]
 
         (_, name), volume, pan, muted, soloed = await self._project._read(record)
-        return TrackState(name, 20 * math.log10(volume) if volume > 0 else SILENCE, pan, bool(muted), bool(soloed))
+        return TrackState(name, to_db(volume), pan, bool(muted), bool(soloed))
 
+    async def effects(self) -> list[Effect]:
+        """The effects on the track, in the order the sound passes them."""
+        guids = await self._project._effect_guids(self._existing())
+        return [Effect(self, guid) for guid in guids]
+
+
+class MasterTrack(_AnyTrack):
+    """The track all others go through. An edit can change its effects, but not the track itself."""
+
+
+class Track(_AnyTrack):
     async def items(self) -> list[Item]:
-        """The items on the track from first to last. Those holding notes are MidiItems."""
+        """The items on the track from first to last.
+
+        Those holding notes are MidiItems, and those playing a file are AudioItems.
+        """
         track = self._existing()
         found = await self._project._read_list(
             lambda r, _: r.CountTrackMediaItems(track),
@@ -71,14 +84,9 @@ class Track(_Object):
             lambda r, item: r.GetSetMediaItemInfo_String(item, "GUID", "", False),
         )
         return [
-            (MidiItem if await _midi_take(self._project._raw, handle) else Item)(self._project, handle, guid)
+            (await _item_type(self._project._raw, handle))(self._project, handle, guid)
             for handle, (_, guid) in found
         ]
-
-    async def effects(self) -> list[Effect]:
-        """The effects on the track, in the order the sound passes them."""
-        guids = await self._project._effect_guids(self._existing())
-        return [Effect(self, guid) for guid in guids]
 
 
 class Item(_Object):
@@ -107,10 +115,40 @@ class MidiItem(Item):
         return sorted((await read_notes(self)).notes)
 
 
+class AudioItem(Item):
+    async def audio(self) -> Audio:
+        """The file the item plays, and how."""
+        item = self._existing()
+        r = self._project._raw
+
+        async def read() -> Audio:
+            take = await _audio_take(r, item)
+            if take is None:
+                raise Error("the item no longer plays a file")
+
+            def record(r: raw.Reaper, _: raw.Call) -> list[raw.Call]:
+                source = r.GetMediaItemTake_Source(take)
+                return [
+                    r.GetMediaSourceFileName(source),
+                    r.PCM_Source_GetSectionInfo(source),
+                    r.GetMediaItemInfo_Value(item, "D_VOL"),
+                    *(r.GetMediaItemTakeInfo_Value(take, key) for key in ("D_VOL", "D_STARTOFFS", "D_PLAYRATE")),
+                ]
+
+            path, section, item_volume, take_volume, start, rate = await self._project._read(record)
+            # A looped or reversed part of a file is a source of its own, and start is counted in it.
+            is_section, section_start, section_length, backwards = section
+            if is_section:
+                start = section_start + (section_length - start if backwards else start)
+            return Audio(path, start, rate, is_section and backwards, to_db(item_volume * take_volume))
+
+        return await _translate(read())
+
+
 class Effect:
     """An effect or instrument on a track."""
 
-    def __init__(self, track: Track, guid: str | None = None):
+    def __init__(self, track: Track | MasterTrack, guid: str | None = None):
         self.track = track
         self._guid = guid  # None until the edit that adds the effect is done
 
@@ -215,6 +253,18 @@ class Project:
             lambda r, track: r.GetTrackGUID(track),
         )
         return [Track(self, handle, guid) for handle, guid in found]
+
+    async def master(self) -> MasterTrack:
+        """The master track."""
+
+        async def read() -> MasterTrack:
+            batch, project = await self._batch()
+            track = batch.require.GetMasterTrack(project)
+            guid = batch.attempt.GetTrackGUID(track)
+            await batch.run()
+            return MasterTrack(self, await track, await guid)
+
+        return await _retry(read)
 
     async def tempo(self) -> Tempo:
         """The tempo and time signature at the start of the project."""
@@ -377,6 +427,22 @@ async def _midi_take(r: raw.Reaper, item: raw.Handle) -> raw.Handle | None:
         return None
     take = await r.GetActiveTake(item)
     return take if take and await r.TakeIsMIDI(take) else None
+
+
+async def _audio_take(r: raw.Reaper, item: raw.Handle) -> raw.Handle | None:
+    if not await r.CountTakes(item):
+        return None
+    take = await r.GetActiveTake(item)
+    if not take or await r.TakeIsMIDI(take):
+        return None
+    source = await r.GetMediaItemTake_Source(take)
+    return take if source and await r.GetMediaSourceFileName(source) else None
+
+
+async def _item_type(r: raw.Reaper, item: raw.Handle) -> type[Item]:
+    if await _midi_take(r, item):
+        return MidiItem
+    return AudioItem if await _audio_take(r, item) else Item
 
 
 class _Changed(Exception):

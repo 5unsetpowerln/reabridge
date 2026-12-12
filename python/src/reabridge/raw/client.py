@@ -149,7 +149,7 @@ class Reaper:
         self._methods = _reaper_schema().Reaper.schema.methods
         self._interfaces = {
             getattr(_reaper_schema(), name).schema.node.id: name
-            for name in ("ReaProject", "MediaTrack", "MediaItem", "MediaItemTake", "TrackEnvelope")
+            for name in ("ReaProject", "MediaTrack", "MediaItem", "MediaItemTake", "TrackEnvelope", "PcmSource")
         }
 
     def __getattr__(self, c_name: str) -> _Method:

@@ -10,7 +10,7 @@ from typing import Any
 import capnp
 
 from . import raw
-from .project import ATTEMPTS, Effect, Item, ItemNotes, MidiItem, Project, Track, read_notes
+from .project import ATTEMPTS, Effect, Item, ItemNotes, MasterTrack, MidiItem, Project, Track, read_notes
 from .values import (
     SILENCE,
     Error,
@@ -352,7 +352,7 @@ class _Recorder:
         if id(what) not in self._handles:
             handle = self._handles[id(what)] = what._existing()
             # Any call fails when the object no longer exists.
-            if isinstance(what, Track):
+            if isinstance(what, (Track, MasterTrack)):
                 self.check.GetTrackGUID(handle)
             else:
                 self.check.CountTakes(handle)

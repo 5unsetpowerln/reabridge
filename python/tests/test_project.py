@@ -9,7 +9,7 @@ from dataclasses import replace
 import pytest
 
 import reabridge
-from reabridge import Error, MidiItem, Note, Tempo
+from reabridge import Audio, AudioItem, Error, MidiItem, Note, Tempo
 
 HOST = os.environ.get("REABRIDGE_HOST", reabridge.raw.client.DEFAULT_HOST)
 PORT = int(os.environ.get("REABRIDGE_PORT", reabridge.raw.client.DEFAULT_PORT))
@@ -433,6 +433,71 @@ def test_saves_a_project_that_has_no_file(tmp_path, at_reaper):
         assert "second" in (tmp_path / "empty" / "song.rpp").read_text()
         await project._raw.Main_OnCommand(41929, 0)  # an unsaved project for the other tests
         await close_tab(project)
+
+    run(test)
+
+
+def test_reads_what_an_audio_item_plays(tmp_path, at_reaper):
+    with wave.open(str(tmp_path / "tone.wav"), "wb") as audio:
+        audio.setparams((1, 2, 44100, 0, "NONE", ""))
+        audio.writeframes(bytes(2 * 44100 * 2))  # 2 seconds
+
+    async def test(project):
+        r = project._raw
+        async with project.edit("add a track") as edit:
+            track = edit.add_track("audio")
+        await r.SetOnlyTrackSelected(track._handle)
+        await r.SetEditCurPos(0, False, False)
+        await r.InsertMedia(at_reaper(tmp_path / "tone.wav"), 0)
+        (item,) = await track.items()
+        assert type(item) is AudioItem
+        assert await item.audio() == Audio(at_reaper(tmp_path / "tone.wav"), 0, 1, False, 0)
+
+        take = await r.GetActiveTake(item._handle)
+        await r.SetMediaItemInfo_Value(item._handle, "D_VOL", 0.5)
+        await r.SetMediaItemTakeInfo_Value(take, "D_VOL", -0.5)  # with the polarity turned
+        await r.SetMediaItemTakeInfo_Value(take, "D_STARTOFFS", 0.5)
+        await r.SetMediaItemTakeInfo_Value(take, "D_PLAYRATE", 1.25)
+        async with project.edit("shorten") as edit:
+            edit.set_item(item, length=0.8)  # 0.4 seconds, which play 0.5 seconds of the file
+        before = await item.audio()
+        assert (before.start_seconds, before.rate, before.reversed) == (0.5, 1.25, False)
+        assert before.volume_db == pytest.approx(-12.04, abs=0.01)
+
+        # The item plays the same part of the file when it is looped, and from its end when reversed.
+        await r.SelectAllMediaItems(None, False)
+        await r.SetMediaItemSelected(item._handle, True)
+        await r.Main_OnCommand(40547, 0)
+        assert (await item.audio()).start_seconds == pytest.approx(0.5)
+        await r.Main_OnCommand(40547, 0)
+        await r.Main_OnCommand(41051, 0)
+        reversed_ = await item.audio()
+        assert reversed_.reversed and reversed_.start_seconds == pytest.approx(1.0)
+
+        async with project.edit("remove") as edit:
+            edit.remove(item)
+        with pytest.raises(Error, match="no longer exists"):
+            await item.audio()
+
+    run(test)
+
+
+def test_reads_the_master_track():
+    async def test(project):
+        master = await project.master()
+        assert master == await project.master()
+        assert (await master.read()).volume_db == pytest.approx(0)
+        await project._raw.TrackFX_AddByName(master._handle, "ReaComp", False, -1)
+        (effect,) = await master.effects()
+        async with project.edit("wet") as edit:
+            edit.set_parameter(effect, "Wet", 0.5)
+            with pytest.raises(TypeError):
+                edit.set_track(master, volume_db=-6)
+            with pytest.raises(TypeError):
+                edit.remove(master)
+        async with project.edit("remove") as edit:
+            edit.remove(effect)
+        assert await master.effects() == []
 
     run(test)
 

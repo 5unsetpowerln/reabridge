@@ -46,9 +46,12 @@ What REAPER's window keeps the user from getting wrong, this package keeps progr
 Mistakes of meaning, such as removing the wrong track, are possible as they are in REAPER, and
 `project.undo()` takes them back.
 
-Times and lengths are in quarter notes. Reading gives values of one moment (`await track.read()`);
-read again to see later changes. The docstrings of `Project`, `Track`, `MidiItem`, `Effect` and
-`Edit` say the rest.
+Times and lengths are in quarter notes, except for places in an audio file. Reading gives values of
+one moment (`await track.read()`); read again to see later changes. The docstrings of `Project`,
+`Track`, `MidiItem`, `AudioItem`, `Effect` and `Edit` say the rest.
+
+`AudioItem.audio()` tells which file an item plays, from where in it, how fast and how loud, so a
+program can open the file itself. `project.master()` is the master track.
 
 `connect(path)` opens the project in a new tab unless it is open already, and `connect()` takes the
 one in front. Several can be open at once. Paths are absolute, on the machine REAPER runs on.

@@ -41,6 +41,16 @@ HANDLES = {
     "MediaItem*": "MediaItem",
     "MediaItem_Take*": "MediaItemTake",
     "TrackEnvelope*": "TrackEnvelope",
+    "PCM_source*": "PcmSource",
+}
+# These hand over a source or free it, and nothing here keeps track of who owns one: a source freed or
+# given away while a take still plays it crashes REAPER. The sources of takes are only looked at.
+CHANGES_OWNER = {
+    "PCM_Source_CreateFromFile",
+    "PCM_Source_CreateFromFileEx",
+    "PCM_Source_CreateFromType",
+    "PCM_Source_Destroy",
+    "SetMediaItemTake_Source",
 }
 OPTIONAL_STRUCTS = {"Int32": "OptionalInt32", "UInt32": "OptionalUInt32", "Bool": "OptionalBool", "Float64": "OptionalFloat64"}
 TEXT_BUFFER = 65536
@@ -107,6 +117,8 @@ def split_params(text):
 
 
 def classify(name, doc, ret, params_text):
+    if name in CHANGES_OWNER:
+        raise Unsupported("changes who owns a source")
     fn = Function(name=name, doc=doc, ret=re.sub(r"\s+", " ", ret).replace(" *", "*"))
     if fn.ret == "void":
         fn.ret_kind = "void"

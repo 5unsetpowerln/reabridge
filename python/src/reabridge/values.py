@@ -57,6 +57,11 @@ def check_text(name: str, value: str) -> str:
     return value
 
 
+def to_db(gain: float) -> float:
+    """Of a gain that is negative when it turns the polarity."""
+    return 20 * math.log10(abs(gain)) if gain else SILENCE
+
+
 def check_volume(value: float) -> float:
     return value if value == SILENCE else check_number("volume_db", value, -150.0, 12.0)
 
@@ -110,6 +115,20 @@ class ItemState:
     start: float
     length: float
     muted: bool
+
+
+@dataclass(frozen=True)
+class Audio:
+    """What an item plays of its file, aside from its fades, envelopes and effects.
+
+    An item longer than its file, or than the section of the file it loops, starts that over.
+    """
+
+    path: str  # on the machine REAPER runs on
+    start_seconds: float  # where in the file the item begins
+    rate: float  # 2 plays the file twice as fast
+    reversed: bool  # whether it plays backwards from there
+    volume_db: float  # what the item and its take add to the file; SILENCE (-inf) when nothing is heard
 
 
 @dataclass(frozen=True)

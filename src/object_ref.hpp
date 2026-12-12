@@ -29,7 +29,7 @@ class ObjectRef {
     const char *type_;
     ReaProject *project_ = nullptr;
     void *pointer_ = nullptr;
-    std::string guid_; // empty for a project, which has none
+    std::string guid_; // empty for a project or a source, which have none
 };
 
 // The address to pass to REAPER for a parameter given ref, where a missing one
