@@ -26,6 +26,11 @@ Every call runs on REAPER's main thread, which on Linux wakes about every 10 ms.
 waiting for each other's answers run in the same wake-up, and capabilities a call returns can be
 passed to further calls before the answer arrives (promise pipelining).
 
+## Clients
+
+`python/` is the Python SDK: an asyncio client that calls REAPER's API by its C names
+(`await reaper.GetTrackName(track)`). See `python/README.md`.
+
 The plug-in listens on `127.0.0.1:47800`, or on the address in the environment variable
 `REABRIDGE_LISTEN` when REAPER starts.
 
@@ -39,6 +44,8 @@ Requirements: CMake, Ninja, a C++20 compiler, REAPER, Xvfb, xdotool and mise.
 | Start REAPER headless with the plug-in | `mise run reaper:start` |
 | Quit the headless REAPER | `mise run reaper:stop` |
 | Regenerate the schema after updating the SDK | `mise run generate` |
+| Set up `.dev/venv` with the Python SDK | `mise run python:setup` |
+| Run the Python SDK's tests against a headless REAPER | `mise run test` |
 
 The headless REAPER runs on the virtual display `:99` (override with `REABRIDGE_DISPLAY`).
 Its resource directory, home directory and logs live under `.dev/`, so nothing is written

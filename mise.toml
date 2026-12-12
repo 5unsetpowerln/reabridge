@@ -17,3 +17,19 @@ run = [
   "cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug",
   "python3 tools/generate.py schema --header build/_deps/reaper_sdk-src/sdk/reaper_plugin_functions.h --schema schema/reaper.capnp",
 ]
+
+[tasks."python:setup"]
+description = "Create the Python environment in .dev/venv with the SDK installed for development"
+env = { PIP_CACHE_DIR = "{{config_root}}/.dev/pip-cache" }
+run = [
+  "test -x .dev/venv/bin/python || python3 -m venv .dev/venv",
+  ".dev/venv/bin/pip install --quiet -e 'python[test]'",
+]
+
+[tasks.test]
+description = "Run the Python SDK's tests against a headless REAPER"
+depends = ["build", "python:setup"]
+run = [
+  "scripts/reaper-headless start",
+  "status=0; .dev/venv/bin/pytest python || status=$?; scripts/reaper-headless stop; exit $status",
+]

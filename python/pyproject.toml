@@ -1,0 +1,20 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "reabridge"
+version = "0.1.0"
+description = "Call REAPER's API from Python through the reabridge plug-in"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["pycapnp>=2.2.4"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/reabridge"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
