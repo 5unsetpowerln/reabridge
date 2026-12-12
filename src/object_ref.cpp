@@ -93,8 +93,19 @@ void visit_objects(ReaProject *project, std::string_view type,
     }
 }
 
-// Whether pointer is an object of type in project.
+// Whether objects of type are REAPER's own rather than a project's.
+bool is_global(std::string_view type) {
+    return type == "ReaProject*"sv || type == "HWND"sv ||
+           type == "KbdSectionInfo*"sv;
+}
+
+// Whether pointer is an object of type in project, or anywhere for an object
+// that is not a project's.
 bool exists(ReaProject *project, std::string_view type, void *pointer) {
+    if (type == "HWND"sv) // of a MIDI editor, the only windows served
+        return MIDIEditor_GetMode(static_cast<HWND>(pointer)) != -1;
+    if (type == "KbdSectionInfo*"sv)
+        return true; // REAPER keeps these for as long as it runs
     // ValidatePtr2 goes on accepting a source it has seen after the source was
     // replaced and destroyed, and does not know markers.
     if (type != "PCM_source*"sv && type != "ProjectMarker*"sv)
@@ -117,10 +128,8 @@ ReaProject *project_of(std::string_view type, void *pointer) {
 
 void ObjectRef::bind(void *pointer) {
     pointer_ = pointer;
-    if (type_ == "ReaProject*"sv) {
-        project_ = static_cast<ReaProject *>(pointer);
+    if (is_global(type_))
         return;
-    }
     project_ = project_of(type_, pointer);
     if (project_)
         guid_ = guid_of(project_, type_, pointer);
@@ -160,11 +169,13 @@ void *ObjectRef::get() {
     }
     KJ_REQUIRE(pointer_, "the call that was to return this object found none",
                type_);
-    // ValidatePtr2 ignores its first argument when asked about a project.
+    if (is_global(type_)) {
+        KJ_REQUIRE(exists(nullptr, type_, pointer_),
+                   "the object no longer exists", type_);
+        return pointer_;
+    }
     KJ_REQUIRE(project_ && ValidatePtr2(nullptr, project_, "ReaProject*"),
                "the object no longer exists, nor its project", type_);
-    if (type_ == "ReaProject*"sv)
-        return pointer_;
     if (exists(project_, type_, pointer_) &&
         guid_of(project_, type_, pointer_) == guid_)
         return pointer_;

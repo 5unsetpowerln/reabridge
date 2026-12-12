@@ -44,6 +44,8 @@ HANDLES = {
     "PCM_source*": "PcmSource",
     "AudioAccessor*": "AudioAccessor",
     "ProjectMarker*": "ProjectMarker",
+    "HWND": "MidiEditor",  # only in the MIDIEditor_ functions; other windows are not served
+    "KbdSectionInfo*": "ActionSection",
 }
 # Functions that create an object the caller has to destroy -> the function that does. The handle destroys it
 # when the client lets go of it, or calls that function. The object is tied to the first handle it was made from.
@@ -148,6 +150,8 @@ def classify(name, doc, ret, params_text):
         raise Unsupported(f"returns {fn.ret}")
 
     c_params = split_params(params_text)
+    if not name.startswith("MIDIEditor_") and "HWND" in (fn.ret, *(t for t, _ in c_params)):
+        raise Unsupported("a window that is no MIDI editor")
     sizes = {n for t, n in c_params if t == "int" and n.endswith("_sz")}
     function = fn.name
     i = 0

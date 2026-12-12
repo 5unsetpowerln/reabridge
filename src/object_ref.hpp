@@ -51,7 +51,7 @@ class ObjectRef {
     const char *type_;
     ReaProject *project_ = nullptr;
     void *pointer_ = nullptr;
-    std::string guid_; // empty for a project or a source, which have none
+    std::string guid_; // empty if REAPER gives the object none
 
     Destroy destroy_ = nullptr; // null unless the object is owned
     std::shared_ptr<ObjectRef> parent_;

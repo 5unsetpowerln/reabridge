@@ -13,6 +13,8 @@ interface TrackEnvelope {}
 interface PcmSource {}
 interface AudioAccessor {}
 interface ProjectMarker {}
+interface MidiEditor {}
+interface ActionSection {}
 
 struct OptionalInt32 { value @0 :Int32; }
 struct OptionalUInt32 { value @0 :UInt32; }
@@ -2104,4 +2106,60 @@ interface Reaper {
   getSetRegionOrMarkerInfoString @690 (proj :ReaProject, regionOrMarker :ProjectMarker, parameterName :Text, string :Text, setNewValue :Bool) -> (result :Bool, string :Text);
   # "D_STARTPOS", "D_ENDPOS" (= D_STARTPOS for markers), "I_NUMBER" (displayed index number), "I_LANENUMBER" (can be set, but returned value is read-only, "I_CUSTOMCOLOR", "B_UISEL", "B_HIDDEN". See GetNumRegionsOrMarkers, GetRegionOrMarker, GetRegionOrMarkerInfo_Value, GetSetRegionOrMarkerInfo_String
   setRegionOrMarkerInfoValue @691 (proj :ReaProject, regionOrMarker :ProjectMarker, parameterName :Text, setNewValue :Float64) -> (result :Float64);
+  # Returns the number of shortcuts that exist for the given command ID.
+  # see GetActionShortcutDesc, DeleteActionShortcut, DoActionShortcutDialog.
+  countActionShortcuts @692 (section :ActionSection, cmdID :Int32) -> (result :Int32);
+  # Delete the specific shortcut for the given command ID.
+  # See CountActionShortcuts, GetActionShortcutDesc, DoActionShortcutDialog.
+  deleteActionShortcut @693 (section :ActionSection, cmdID :Int32, shortcutidx :Int32) -> (result :Bool);
+  # Get the text description of a specific shortcut for the given command ID.
+  # See CountActionShortcuts,DeleteActionShortcut,DoActionShortcutDialog.
+  getActionShortcutDesc @694 (section :ActionSection, cmdID :Int32, shortcutidx :Int32) -> (result :Bool, desc :Text);
+  # See GetToggleCommandStateEx.
+  getToggleCommandState2 @695 (section :ActionSection, commandId :Int32) -> (result :Int32);
+  # Returns the state of an action via extension plugins' hooks.
+  getToggleCommandStateThroughHooks @696 (section :ActionSection, commandId :Int32) -> (result :Int32);
+  kbdEnumerateActions @697 (section :ActionSection, idx :Int32) -> (result :Int32, name :Text);
+  kbdGetTextFromCmd @698 (cmd :Int32, section :ActionSection) -> (result :Text);
+  # list the takes that are currently being edited in this MIDI editor, starting with the active take. See MIDIEditor_GetTake
+  midiEditorEnumTakes @699 (midieditor :MidiEditor, takeindex :Int32, editableOnly :Bool) -> (result :MediaItemTake);
+  # get a pointer to the focused MIDI editor window
+  # see MIDIEditor_GetMode, MIDIEditor_OnCommand
+  midiEditorGetActive @700 () -> (result :MidiEditor);
+  # get the mode of a MIDI editor (0=piano roll, 1=event list, -1=invalid editor)
+  # see MIDIEditor_GetActive, MIDIEditor_OnCommand
+  midiEditorGetMode @701 (midieditor :MidiEditor) -> (result :Int32);
+  # Get settings from a MIDI editor. setting_desc can be:
+  # snap_enabled: returns 0 or 1
+  # active_note_row: returns 0-127
+  # last_clicked_cc_lane: returns 0-127=CC, 0x100|(0-31)=14-bit CC, 0x200=velocity, 0x201=pitch, 0x202=program, 0x203=channel pressure, 0x204=bank/program select, 0x205=text, 0x206=sysex, 0x207=off velocity, 0x208=notation events, 0x209=aftertouch, 0x210=media item lane
+  # default_note_vel: returns 0-127
+  # default_note_chan: returns 0-15
+  # default_note_len: returns default length in MIDI ticks
+  # pixels_per_timebase_unit: returns 1024*pixels per timebase unit (second or QN)
+  # timebase_unit: returns 0 if timebase unit is seconds, 1 if QN
+  # scale_enabled: returns 0-1
+  # scale_root: returns 0-12 (0=C)
+  # list_cnt: if viewing list view, returns event count
+  # if setting_desc is unsupported, the function returns -1.
+  # See MIDIEditor_SetSetting_int, MIDIEditor_GetActive, MIDIEditor_GetSetting_str
+  midiEditorGetSettingInt @702 (midieditor :MidiEditor, settingDesc :Text) -> (result :Int32);
+  # Get settings from a MIDI editor. setting_desc can be:
+  # last_clicked_cc_lane: returns text description ("velocity", "pitch", etc)
+  # scale: returns the scale record, for example "102034050607" for a major scale
+  # list_X: if viewing list view, returns string describing event at row X (0-based). String will have a list of key=value pairs, e.g. 'pos=4.0 len=4.0 offvel=127 msg=90317F'. pos/len times are in QN, len/offvel may not be present if event is not a note. other keys which may be present include pos_pq/len_pq, sel, mute, ccval14, ccshape, ccbeztension.
+  # if setting_desc is unsupported, the function returns false.
+  # See MIDIEditor_GetActive, MIDIEditor_GetSetting_int
+  midiEditorGetSettingStr @703 (midieditor :MidiEditor, settingDesc :Text) -> (result :Bool, buf :Text);
+  # get the take that is currently being edited in this MIDI editor. see MIDIEditor_EnumTakes
+  midiEditorGetTake @704 (midieditor :MidiEditor) -> (result :MediaItemTake);
+  # Send an action command to a MIDI editor. Returns false if the supplied MIDI editor pointer is not valid (not an open MIDI editor).
+  # see MIDIEditor_GetActive, MIDIEditor_LastFocused_OnCommand
+  midiEditorOnCommand @705 (midieditor :MidiEditor, commandId :Int32) -> (result :Bool);
+  # Set settings for a MIDI editor. setting_desc can be:
+  # active_note_row: 0-127
+  # pixels_per_timebase_unit: set to 1024*pixels per timebase unit (second or QN)
+  # See MIDIEditor_GetSetting_int
+  midiEditorSetSettingInt @706 (midieditor :MidiEditor, settingDesc :Text, setting :Int32) -> (result :Bool);
+  sectionFromUniqueID @707 (uniqueID :Int32) -> (result :ActionSection);
 }

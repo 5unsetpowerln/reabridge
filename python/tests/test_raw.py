@@ -507,3 +507,40 @@ def test_follows_markers_and_regions():
             await name_of(drop)
 
     run(test)
+
+
+def test_works_a_midi_editor():
+    async def test(reaper):
+        take = await midi_take(reaper)
+        await reaper.SelectAllMediaItems(None, False)
+        await reaper.SetMediaItemSelected(reaper.GetMediaItemTake_Item(take), True)
+        await reaper.Main_OnCommand(40153, 0)  # Item: Open in built-in MIDI editor
+        editor = await reaper.MIDIEditor_GetActive()
+        assert await reaper.MIDIEditor_GetMode(editor) == 0
+        _, guid = await reaper.GetSetMediaItemTakeInfo_String(take, "GUID", "", False)
+        for shown in (await reaper.MIDIEditor_GetTake(editor), await reaper.MIDIEditor_EnumTakes(editor, 0, True)):
+            assert (await reaper.GetSetMediaItemTakeInfo_String(shown, "GUID", "", False))[1] == guid
+        assert await reaper.MIDIEditor_SetSetting_int(editor, "active_note_row", 64)
+        assert await reaper.MIDIEditor_GetSetting_int(editor, "active_note_row") == 64
+        await reaper.MIDIEditor_OnCommand(editor, 40042)  # View: Go to start of file
+        await reaper.MIDIEditor_OnCommand(editor, 2)  # File: Close window
+        with pytest.raises(capnp.KjException, match="no longer exists"):
+            await reaper.MIDIEditor_GetMode(editor)
+        assert await reaper.MIDIEditor_GetActive() is None
+
+    run(test)
+
+
+def test_lists_actions():
+    async def test(reaper):
+        main = await reaper.SectionFromUniqueID(0)
+        calls = [reaper.kbd_enumerateActions(main, i) for i in range(10000)]  # sent together, as each wait takes a while
+        actions = {number: name for number, name in [await call for call in calls] if number}
+        assert len(actions) > 1000
+        assert actions[40044] == "Transport: Play/stop" == await reaper.kbd_getTextFromCmd(40044, main)
+        assert await reaper.CountActionShortcuts(main, 40044) >= 1
+        assert await reaper.GetActionShortcutDesc(main, 40044, 0) == (True, "Space")
+        assert not await reaper.DeleteActionShortcut(main, 40044, 1000)
+        assert await reaper.SectionFromUniqueID(123456789) is None
+
+    run(test)

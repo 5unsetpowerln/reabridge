@@ -40,8 +40,10 @@ lower camel case (`GetTrackName` becomes `getTrackName`); the naming rules are i
   when the client lets go of it or disconnects, and fails once its track or take is gone.
 - Sources created with `PCM_Source_CreateFrom...` belong to the client in the same way, until
   `SetMediaItemTake_Source` gives one to a take. The source it replaces is destroyed.
+- MIDI editors, the only windows served, and the sections of the action list are capabilities too. A
+  call on an editor that was closed fails.
 - A function is left out when the direction or the type of a parameter cannot be told from the
-  header (window handles, LICE bitmaps, callbacks and so on). `mise run generate` lists them.
+  header (other windows, LICE bitmaps, callbacks and so on). `mise run generate` lists them.
 - The schema is committed, and an ordinal never changes once given. The build fails when the
   schema is not what the header generates.
 
