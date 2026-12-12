@@ -272,6 +272,21 @@ def test_a_state_changed_meanwhile_is_read_again(monkeypatch):
     run(test)
 
 
+def test_a_failed_edit_keeps_the_steps_before_it():
+    async def test(project):
+        async with project.edit("add") as edit:
+            track = edit.add_track("eq")
+        for _ in range(2):
+            with pytest.raises(Error, match="no effect named"):
+                async with project.edit("add") as edit:  # fails before it changes anything
+                    edit.add_effect(track, "No Such Effect")
+        assert await names(project) == ["eq"]
+        assert await project.undo() == "add" and await names(project) == []
+        assert await project.redo() == "add" and await names(project) == ["eq"]
+
+    run(test)
+
+
 def test_a_failed_edit_gives_effects_their_state_back():
     async def test(project):
         async with project.edit("add") as edit:

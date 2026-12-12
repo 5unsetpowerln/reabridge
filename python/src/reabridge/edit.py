@@ -382,13 +382,18 @@ class _Recorder:
 
     def begin(self, name: str) -> None:
         handle = self._project_handle
+        self._name = name
         self.attempt.Undo_BeginBlock2(handle)
         self._batch.cleanup.TrackList_AdjustWindows(False)
         self._batch.cleanup.UpdateArrange()
-        self._batch.cleanup.Undo_EndBlock2(handle, name, -1)
+        # A block that changed nothing is no step of the history, and undoing would take back what
+        # the user did before. The track makes sure that there is a step.
+        self._batch.recovery.InsertTrackInProject(handle, 0, 0)
+        self._batch.recovery.Undo_EndBlock2(handle, name, -1)
         self._batch.recovery.Undo_DoUndo2(handle)
 
     async def run(self) -> None:
+        self.attempt.Undo_EndBlock2(self._project_handle, self._name, -1)
         try:
             await self._batch.run()
         except capnp.KjException as e:
