@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
@@ -10,9 +11,10 @@ from typing import Any
 import capnp
 
 from . import raw
-from .project import ATTEMPTS, Effect, Item, ItemNotes, MasterTrack, MidiItem, Project, Track, read_notes
+from .project import ATTEMPTS, MAX_STATE, STATE_KEYS, Effect, Item, ItemNotes, MasterTrack, MidiItem, Project, Track, read_notes
 from .values import (
     SILENCE,
+    EffectState,
     Error,
     Note,
     Tempo,
@@ -25,6 +27,7 @@ from .values import (
 )
 
 NoteChange = Callable[[list[Note]], Iterable[Note]]
+StateChange = Callable[[EffectState], EffectState]
 
 
 class Edit:
@@ -45,6 +48,8 @@ class Edit:
         self._removals: list[Callable[[_Recorder], Awaitable[None]]] = []
         self._added: set[int] = set()  # ids of the objects this edit adds
         self._removed: list[Track | Item | Effect] = []
+        self._parameters_set: list[Effect] = []
+        self._states_set: list[Effect] = []
         self._state = "new"
 
     async def __aenter__(self) -> Edit:
@@ -211,6 +216,8 @@ class Edit:
             raise ValueError("an effect's parameters are known only once it is there: set them in another edit")
         check_text("name", name)
         check_number("value", value, 0.0, 1.0)
+        self._parameters_set.append(effect)
+        self._check_not_both(effect)
 
         async def change(r: _Recorder) -> None:
             names = [parameter.name for parameter in await effect.parameters()]
@@ -221,6 +228,38 @@ class Edit:
             r.require.TrackFX_SetParamNormalized(r.handle(effect.track), index, names.index(name), value)
 
         self._changes.append(change)
+
+    def set_state(self, effect: Effect, state: EffectState) -> None:
+        """Gives an effect all its settings at once, as Effect.state() gave them for the same kind of effect."""
+        if not isinstance(state, EffectState):
+            raise TypeError(f"state must be an EffectState, not {state!r}")
+        self._set_state(effect, lambda _: state, depends=False)
+
+    def change_state(self, effect: Effect, change: StateChange) -> None:
+        """Replaces the state of an effect by what change returns when given the present one.
+
+        As with change_notes, change may be called more than once and must depend on its argument
+        only. REAPER does not check the data, and neither can this package: an effect may ignore
+        data it does not understand, or crash.
+        """
+        self._set_state(effect, change, depends=True)
+
+    def _set_state(self, effect: Effect, change: StateChange, depends: bool) -> None:
+        self._check(effect, Effect)
+        if effect._guid is None:
+            raise ValueError("an effect takes a state only once it is there: set it in another edit")
+        self._states_set.append(effect)
+        self._check_not_both(effect)
+
+        async def apply(r: _Recorder) -> None:
+            await r.change_state(effect, change, depends)
+
+        self._changes.append(apply)
+
+    def _check_not_both(self, effect: Effect) -> None:
+        # A state holds the parameters too, and an effect may have other parameters with another state.
+        if effect in self._parameters_set and effect in self._states_set:
+            raise ValueError("set the parameters and the state of an effect in separate edits")
 
     # The project
 
@@ -282,6 +321,7 @@ class Edit:
                 for change in self._changes:
                     await change(recorder)
                 await recorder.write_notes()
+                await recorder.write_states()
                 for removal in self._removals:
                     await removal(recorder)
                 await recorder.run()
@@ -319,6 +359,7 @@ class _Recorder:
         self._tracks: list[Track] | None = None
         self._effects: list[tuple[Track, list[Effect]]] = []
         self._notes: list[tuple[MidiItem, ItemNotes, list[Note]]] = []
+        self._states: list[tuple[Effect, EffectState | None, EffectState]] = []  # the one to replace if it differs
         self._explanations: list[tuple[raw.Call, Exception]] = []
 
     def begin(self, name: str) -> None:
@@ -414,6 +455,37 @@ class _Recorder:
         self.require.TrackFX_Delete(self.handle(effect.track), index)
         (await self._chain(effect.track)).pop(index)
 
+    async def change_state(self, effect: Effect, change: StateChange, depends: bool) -> None:
+        index = await self.effect_index(effect)
+        for i, (known, before, state) in enumerate(self._states):
+            if known == effect:
+                break
+        else:
+            state, text = await effect._read_state()
+            if depends:
+                check = await self._batch.expect(text)
+                check.TrackFX_GetNamedConfigParm(self.handle(effect.track), index, _state_key(state))
+            # An effect that has not taken its last state yet gave an older one.
+            i, before = len(self._states), state if depends else None
+            self._states.append((effect, before, state))
+        changed = change(state)
+        if not isinstance(changed, EffectState):
+            raise TypeError(f"change must return an EffectState, not {changed!r}")
+        if changed.effect != state.effect:
+            raise ValueError(f"{changed!r} cannot be given to {state.effect!r}")
+        self._states[i] = (effect, before, changed)
+
+    async def write_states(self) -> None:
+        for effect, before, state in self._states:
+            if state == before:
+                continue
+            text = base64.b64encode(state.data).decode()
+            if len(text) >= MAX_STATE:
+                raise ValueError(f"{state!r} is too large")
+            index = await self.effect_index(effect)
+            written = self.require.TrackFX_SetNamedConfigParm(self.handle(effect.track), index, _state_key(state), text)
+            self._explanations.append((written, Error(f"{state.effect!r} refused the state")))
+
     # Notes
 
     async def ticks(self) -> float:
@@ -473,6 +545,10 @@ class _Recorder:
         self.require.SetTempoTimeSigMarker(
             self._project_handle, at_start, 0.0, -1, -1.0, tempo.bpm, tempo.numerator, tempo.denominator, False
         )
+
+
+def _state_key(state: EffectState) -> str:
+    return STATE_KEYS[state.effect.startswith("CLAP")]
 
 
 def _check_new_notes(notes: list[Note], length: float) -> None:

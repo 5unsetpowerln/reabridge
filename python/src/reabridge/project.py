@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import os
 from collections import Counter
@@ -13,13 +14,17 @@ from typing import TYPE_CHECKING, Any
 import capnp
 
 from . import files, raw
-from .values import Audio, EffectParameter, Error, ItemState, Note, Tempo, TrackState, error_from, is_outdated, to_db
+from .values import Audio, EffectParameter, EffectState, Error, ItemState, Note, Tempo, TrackState, error_from, is_outdated, to_db
 
 if TYPE_CHECKING:
     from .edit import Edit
 
 # How often to start over when the project changes while it is being read or edited.
 ATTEMPTS = 5
+
+# What REAPER calls the states of effects: those of VST, and those of CLAP ones.
+STATE_KEYS = ("vst_chunk", "clap_chunk")
+MAX_STATE = 4 * 1024 * 1024 - 1  # characters the plug-in has room for
 
 # Makes calls in a batch, given the project it is for.
 Record = Callable[[raw.Reaper, raw.Call], list[raw.Call]]
@@ -187,6 +192,23 @@ class Effect:
             seen[name] += 1
             parameters.append(EffectParameter(name if seen[name] == 1 else f"{name} ({seen[name]})", value, text))
         return parameters
+
+    async def state(self) -> EffectState:
+        """All settings of the effect. Only VST and CLAP effects give them, and not all of those do."""
+        return (await self._read_state())[0]
+
+    async def _read_state(self) -> tuple[EffectState, str]:
+        """The state, and the text REAPER gives for it."""
+        track = self.track._existing()
+        (_, name), *texts = await self._read(
+            lambda r, index: [r.TrackFX_GetNamedConfigParm(track, index, key) for key in ("fx_name", *STATE_KEYS)]
+        )
+        text = next((text for known, text in texts if known and text), None)
+        if text is None:
+            raise Error(f"{name!r} does not give its state")
+        if len(text) >= MAX_STATE:
+            raise Error(f"the state of {name!r} is too large to read")
+        return EffectState(name, base64.b64decode(text)), text
 
     async def _read(self, record: Callable[[raw.Reaper, int], list[raw.Call]]) -> list[Any]:
         """Reads the effect at its index, making sure in the same batch that the index is its own."""

@@ -40,8 +40,8 @@ What REAPER's window keeps the user from getting wrong, this package keeps progr
   is in front, and another file opened in its tab is never touched. Saving to a new path and
   rendering refuse to overwrite a file.
 - **Values are checked when they are made.** There is no `Note` with pitch 128.
-- **Changes made elsewhere are not overwritten unseen.** `change_notes` gives the notes as they are
-  when the edit is done, and starts over if they change at that moment.
+- **Changes made elsewhere are not overwritten unseen.** `change_notes` and `change_state` give what is
+  there when the edit is done, and start over if it changes at that moment.
 
 Mistakes of meaning, such as removing the wrong track, are possible as they are in REAPER, and
 `project.undo()` takes them back.
@@ -52,6 +52,11 @@ one moment (`await track.read()`); read again to see later changes. The docstrin
 
 `AudioItem.audio()` tells which file an item plays, from where in it, how fast and how loud, so a
 program can open the file itself. `project.master()` is the master track.
+
+`Effect.state()` gives all settings of a VST or CLAP effect as bytes, also those that are no
+parameters, and `edit.set_state()` puts them back, or into another effect of the same kind. A program
+that understands the bytes can change them with `edit.change_state()`. An effect may take a state only
+when it next processes sound, and until then give the old one.
 
 `connect(path)` opens the project in a new tab unless it is open already, and `connect()` takes the
 one in front. Several can be open at once. Paths are absolute, on the machine REAPER runs on.

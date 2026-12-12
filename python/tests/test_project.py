@@ -9,7 +9,7 @@ from dataclasses import replace
 import pytest
 
 import reabridge
-from reabridge import Audio, AudioItem, Error, MidiItem, Note, Tempo
+from reabridge import Audio, AudioItem, Effect, EffectState, Error, MidiItem, Note, Tempo
 
 HOST = os.environ.get("REABRIDGE_HOST", reabridge.raw.client.DEFAULT_HOST)
 PORT = int(os.environ.get("REABRIDGE_PORT", reabridge.raw.client.DEFAULT_PORT))
@@ -191,6 +191,83 @@ def test_effects_keep_their_identity():
         with pytest.raises(ValueError, match="no parameter named 'Nope'"):
             async with project.edit("bad") as edit:
                 edit.set_parameter(compressor, "Nope", 0.5)
+
+    run(test)
+
+
+def test_effects_give_and_take_their_state():
+    async def test(project):
+        async with project.edit("add") as edit:
+            track = edit.add_track("eq")
+            first, second = edit.add_effect(track, "ReaEQ"), edit.add_effect(track, "ReaEQ")
+            synth = edit.add_effect(track, "ReaSynth")
+            with pytest.raises(ValueError, match="another edit"):
+                edit.set_state(first, EffectState("VST: ReaEQ (Cockos)", b"x"))
+
+        async def gain(effect):
+            return round((await effect.parameters())[1].value, 4)
+
+        name = (await first.parameters())[1].name
+        default = await first.state()
+        assert "ReaEQ" in default.effect and await gain(first) != 0.25
+        async with project.edit("turn") as edit:
+            edit.set_parameter(first, name, 0.25)
+        turned = await first.state()
+        assert turned != default
+
+        async with project.edit("copy") as edit:
+            edit.set_state(second, turned)
+        assert await gain(second) == 0.25
+        assert await project.undo() == "copy"
+        assert await second.state() == default and await gain(first) == 0.25
+
+        calls = []
+
+        def back(state):
+            calls.append(state)
+            return default
+
+        async with project.edit("change") as edit:
+            edit.change_state(first, back)
+            edit.change_state(first, lambda state: turned if state == default else None)
+            edit.change_state(second, lambda state: turned)
+        assert calls == [turned] and await gain(first) == await gain(second) == 0.25
+
+        with pytest.raises(Error, match="does not give its state"):
+            await synth.state()
+        with pytest.raises(ValueError, match="cannot be given to"):
+            async with project.edit("other effect") as edit:
+                edit.set_state(first, EffectState("VST: ReaComp (Cockos)", turned.data))
+        with pytest.raises(ValueError, match="separate edits"):
+            async with project.edit("both") as edit:
+                edit.set_parameter(first, name, 0.1)
+                edit.set_state(first, default)
+        with pytest.raises(ValueError, match="not empty"):
+            EffectState(default.effect, b"")
+
+    run(test)
+
+
+def test_a_state_changed_meanwhile_is_read_again(monkeypatch):
+    async def test(project):
+        async with project.edit("add") as edit:
+            effect = edit.add_effect(edit.add_track("eq"), "ReaEQ")
+        name = (await effect.parameters())[1].name
+        seen = []
+        track, original = effect.track._handle, Effect._read_state
+
+        async def read_then_turn(self):
+            answer = await original(self)
+            if not seen:  # as if the user turned a knob right after the state was read
+                await project._raw.TrackFX_SetParamNormalized(track, 0, 1, 0.25)
+            seen.append(answer[0])
+            return answer
+
+        monkeypatch.setattr(Effect, "_read_state", read_then_turn)
+        async with project.edit("change") as edit:
+            edit.change_state(effect, lambda state: state)
+        assert len(seen) == 2 and seen[0] != seen[1]
+        assert {p.name: p for p in await effect.parameters()}[name].value == pytest.approx(0.25)
 
     run(test)
 

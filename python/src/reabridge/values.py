@@ -136,3 +136,19 @@ class EffectParameter:
     name: str
     value: float  # from 0 to 1, whatever the parameter's unit
     display: str  # as the effect shows it, such as "-6.0"
+
+
+@dataclass(frozen=True)
+class EffectState:
+    """All settings of an effect, also those that are no parameters, as bytes only the effect understands."""
+
+    effect: str  # the effect's own name, such as "VST3i: Surge XT (Surge Synth Team)"
+    data: bytes
+
+    def __post_init__(self) -> None:
+        check_text("effect", self.effect)
+        if not isinstance(self.data, bytes) or not self.data:
+            raise ValueError("data must be bytes, and not empty")
+
+    def __repr__(self) -> str:
+        return f"<EffectState of {self.effect!r}, {len(self.data)} bytes>"

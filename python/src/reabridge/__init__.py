@@ -19,7 +19,7 @@ which offers none of these guarantees.
 from . import raw
 from .edit import Edit
 from .project import AudioItem, Effect, Item, MasterTrack, MidiItem, Project, Track, connect
-from .values import Audio, EffectParameter, Error, ItemState, Note, Tempo, TrackState
+from .values import Audio, EffectParameter, EffectState, Error, ItemState, Note, Tempo, TrackState
 
 __all__ = [
     "Audio",
@@ -27,6 +27,7 @@ __all__ = [
     "Edit",
     "Effect",
     "EffectParameter",
+    "EffectState",
     "Error",
     "Item",
     "ItemState",
