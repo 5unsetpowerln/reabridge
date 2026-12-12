@@ -10,3 +10,10 @@ run = "scripts/reaper-headless start"
 [tasks."reaper:stop"]
 description = "Quit the headless REAPER"
 run = "scripts/reaper-headless stop"
+
+[tasks.generate]
+description = "Regenerate schema/reaper.capnp from the REAPER SDK header"
+run = [
+  "cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug",
+  "python3 tools/generate.py schema --header build/_deps/reaper_sdk-src/sdk/reaper_plugin_functions.h --schema schema/reaper.capnp",
+]

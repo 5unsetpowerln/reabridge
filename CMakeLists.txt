@@ -7,6 +7,7 @@ set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 include(cmake/Dependencies.cmake)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 set(GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
 set(REAPER_SCHEMA ${CMAKE_CURRENT_SOURCE_DIR}/schema/reaper.capnp)
@@ -18,15 +19,26 @@ add_custom_command(
   DEPENDS ${REAPER_SCHEMA} capnp_tool capnpc_cpp
 )
 
+set(REAPER_API_HEADER ${REAPER_SDK_INCLUDE_DIR}/reaper_plugin_functions.h)
+add_custom_command(
+  OUTPUT ${GENERATED_DIR}/reaper_server.cpp
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${GENERATED_DIR}
+  COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/generate.py server
+          --header ${REAPER_API_HEADER} --schema ${REAPER_SCHEMA} --out ${GENERATED_DIR}/reaper_server.cpp
+  DEPENDS tools/generate.py python/src/reabridge/naming.py ${REAPER_API_HEADER} ${REAPER_SCHEMA}
+)
+
 add_library(reaper_reabridge SHARED
   src/plugin.cpp
   src/main_thread.cpp
+  src/handles.cpp
   src/rpc_server.cpp
   ${GENERATED_DIR}/reaper.capnp.c++
+  ${GENERATED_DIR}/reaper_server.cpp
 )
 # REAPER loads only extension plug-ins whose file name starts with "reaper_".
 set_target_properties(reaper_reabridge PROPERTIES PREFIX "")
-target_include_directories(reaper_reabridge PRIVATE ${REAPER_SDK_INCLUDE_DIR} ${WDL_INCLUDE_DIR} ${GENERATED_DIR})
+target_include_directories(reaper_reabridge PRIVATE ${REAPER_SDK_INCLUDE_DIR} ${WDL_INCLUDE_DIR} ${GENERATED_DIR} src)
 target_link_libraries(reaper_reabridge PRIVATE CapnProto::capnp-rpc)
 # windows.h and SWELL otherwise define min and max as macros, which break the C++ standard library.
 target_compile_definitions(reaper_reabridge PRIVATE NOMINMAX)

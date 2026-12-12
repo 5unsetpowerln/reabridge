@@ -7,36 +7,9 @@
 #include <capnp/rpc-twoparty.h>
 #include <kj/async-io.h>
 
-#include "main_thread.hpp"
-#include "reaper.capnp.h"
-#include "reaper_api.hpp"
+#include "reaper_server.hpp"
 
 namespace reabridge {
-namespace {
-
-class ReaperImpl final : public Reaper::Server {
-public:
-  explicit ReaperImpl(MainThread& main_thread) : main_thread_(main_thread) {}
-
-protected:
-  kj::Promise<void> ping(PingContext context) override
-  {
-    context.getResults().setMessage(context.getParams().getMessage());
-    return kj::READY_NOW;
-  }
-
-  kj::Promise<void> getAppVersion(GetAppVersionContext context) override
-  {
-    return main_thread_.run([] { return std::string(GetAppVersion()); }).then([context](std::string version) mutable {
-      context.getResults().setVersion(version);
-    });
-  }
-
-private:
-  MainThread& main_thread_;
-};
-
-} // namespace
 
 struct RpcServer::Thread {
   // Filled by the server thread once it listens, so that the destructor can ask it to stop.
@@ -54,7 +27,7 @@ RpcServer::RpcServer(const std::string& address, MainThread& main_thread) : thre
       auto io = kj::setupAsyncIo();
       auto addr = io.provider->getNetwork().parseAddress(address).wait(io.waitScope);
       auto listener = addr->listen();
-      capnp::TwoPartyServer server(kj::heap<ReaperImpl>(main_thread));
+      capnp::TwoPartyServer server(make_reaper_server(main_thread));
       auto stopped = kj::newPromiseAndFulfiller<void>();
       thread_->executor = &kj::getCurrentThreadExecutor();
       thread_->stop = kj::mv(stopped.fulfiller);

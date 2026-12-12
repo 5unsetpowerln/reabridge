@@ -1,10 +1,6 @@
 #pragma once
 
-// Declares the REAPER API functions the plug-in uses. Exactly one source file defines
-// REAPERAPI_IMPLEMENT before including this, to own the function pointers.
+// Declares every function of REAPER's API. src/plugin.cpp defines REAPERAPI_IMPLEMENT before
+// including this, to own the function pointers. A function missing from the running REAPER is null.
 #include "reaper_plugin.h"
-
-#define REAPERAPI_MINIMAL
-#define REAPERAPI_WANT_GetAppVersion
-#define REAPERAPI_WANT_GetMainHwnd
 #include "reaper_plugin_functions.h"

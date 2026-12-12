@@ -3,6 +3,29 @@
 A REAPER extension plug-in that exposes REAPER's API to other processes over
 [Cap'n Proto RPC](https://capnproto.org/rpc.html). The interface is `schema/reaper.capnp`.
 
+## The interface
+
+`tools/generate.py` generates `schema/reaper.capnp`, and the C++ server behind it, from the SDK's
+`reaper_plugin_functions.h`. Each function of REAPER's API becomes a method of `Reaper`, named in
+lower camel case (`GetTrackName` becomes `getTrackName`); the naming rules are in
+`python/src/reabridge/naming.py`.
+
+- Parameters keep their order. Pointer parameters whose names end in `Out` become results, those
+  ending in `InOut` become both, and those ending in `InOptional` become optional structs. A string
+  buffer and its `_sz` size become one `Text`, and a `const char*` with a `_sz` size one `Data`
+  (MIDI bytes). The return value is the result `result`.
+- Projects, tracks, items, takes and envelopes are capabilities. The plug-in checks with
+  `ValidatePtr2` that one is still alive before every call that uses it, and fails the call if not.
+  A missing project means the current one.
+- A function is left out when the direction or the type of a parameter cannot be told from the
+  header (window handles, LICE bitmaps, callbacks and so on). `mise run generate` lists them.
+- The schema is committed, and an ordinal never changes once given. The build fails when the
+  schema is not what the header generates.
+
+Every call runs on REAPER's main thread, which on Linux wakes about every 10 ms. Calls sent without
+waiting for each other's answers run in the same wake-up, and capabilities a call returns can be
+passed to further calls before the answer arrives (promise pipelining).
+
 The plug-in listens on `127.0.0.1:47800`, or on the address in the environment variable
 `REABRIDGE_LISTEN` when REAPER starts.
 
@@ -15,6 +38,7 @@ Requirements: CMake, Ninja, a C++20 compiler, REAPER, Xvfb, xdotool and mise.
 | Build the plug-in | `mise run build` |
 | Start REAPER headless with the plug-in | `mise run reaper:start` |
 | Quit the headless REAPER | `mise run reaper:stop` |
+| Regenerate the schema after updating the SDK | `mise run generate` |
 
 The headless REAPER runs on the virtual display `:99` (override with `REABRIDGE_DISPLAY`).
 Its resource directory, home directory and logs live under `.dev/`, so nothing is written
