@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass
 from typing import Any
 
 import capnp
@@ -28,6 +30,8 @@ from .values import (
 
 NoteChange = Callable[[list[Note]], Iterable[Note]]
 StateChange = Callable[[EffectState], EffectState]
+
+PATIENCE = 0.5  # seconds an effect that processes sound has to take a state
 
 
 class Edit:
@@ -321,10 +325,14 @@ class Edit:
                 for change in self._changes:
                     await change(recorder)
                 await recorder.write_notes()
-                await recorder.write_states()
-                for removal in self._removals:
-                    await removal(recorder)
-                await recorder.run()
+                try:
+                    await recorder.write_states()
+                    for removal in self._removals:
+                        await removal(recorder)
+                    await recorder.run()
+                except BaseException:
+                    await recorder.restore_states()
+                    raise
             except _Conflict:
                 await asyncio.sleep(0.01 * attempt)
                 continue
@@ -336,6 +344,15 @@ class Edit:
 
 class _Conflict(Exception):
     """What the edit was prepared from is no longer so. Nothing was changed yet."""
+
+
+@dataclass
+class _NewState:
+    effect: Effect
+    before: EffectState
+    text: str  # what REAPER gives for the state before
+    depends: bool  # on the state before
+    state: EffectState
 
 
 class _Recorder:
@@ -359,7 +376,8 @@ class _Recorder:
         self._tracks: list[Track] | None = None
         self._effects: list[tuple[Track, list[Effect]]] = []
         self._notes: list[tuple[MidiItem, ItemNotes, list[Note]]] = []
-        self._states: list[tuple[Effect, EffectState | None, EffectState]] = []  # the one to replace if it differs
+        self._states: list[_NewState] = []
+        self._written: list[_NewState] = []
         self._explanations: list[tuple[raw.Call, Exception]] = []
 
     def begin(self, name: str) -> None:
@@ -456,35 +474,74 @@ class _Recorder:
         (await self._chain(effect.track)).pop(index)
 
     async def change_state(self, effect: Effect, change: StateChange, depends: bool) -> None:
-        index = await self.effect_index(effect)
-        for i, (known, before, state) in enumerate(self._states):
-            if known == effect:
-                break
-        else:
+        new = next((known for known in self._states if known.effect == effect), None)
+        if new is None:
             state, text = await effect._read_state()
-            if depends:
-                check = await self._batch.expect(text)
-                check.TrackFX_GetNamedConfigParm(self.handle(effect.track), index, _state_key(state))
-            # An effect that has not taken its last state yet gave an older one.
-            i, before = len(self._states), state if depends else None
-            self._states.append((effect, before, state))
-        changed = change(state)
+            new = _NewState(effect, state, text, depends, state)
+            self._states.append(new)
+        changed = change(new.state)
         if not isinstance(changed, EffectState):
             raise TypeError(f"change must return an EffectState, not {changed!r}")
-        if changed.effect != state.effect:
-            raise ValueError(f"{changed!r} cannot be given to {state.effect!r}")
-        self._states[i] = (effect, before, changed)
+        if changed.effect != new.state.effect:
+            raise ValueError(f"{changed!r} cannot be given to {new.state.effect!r}")
+        new.state = changed
 
     async def write_states(self) -> None:
-        for effect, before, state in self._states:
-            if state == before:
+        """Gives the effects their states, before the batch runs.
+
+        An effect may take a state only when it next processes sound, and until then give the old
+        one. REAPER would then keep the old one as what this step of the undo history led to, and
+        redoing the step would bring that back. So this waits until the effects have taken them.
+        An effect that processes no sound is loaded again instead, since an effect that has not
+        processed any yet takes a state at once. REAPER makes that a step of the undo history, so
+        it is a part of the batch.
+        """
+        for new in self._states:
+            index, key = await self.effect_index(new.effect), _state_key(new.state)
+            track = self.handle(new.effect.track)
+            if new.depends and new.state == new.before:
+                (await self._batch.expect(new.text)).TrackFX_GetNamedConfigParm(track, index, key)
                 continue
-            text = base64.b64encode(state.data).decode()
+            text = base64.b64encode(new.state.data).decode()
             if len(text) >= MAX_STATE:
-                raise ValueError(f"{state!r} is too large")
-            index = await self.effect_index(effect)
-            written = self.require.TrackFX_SetNamedConfigParm(self.handle(effect.track), index, _state_key(state), text)
-            self._explanations.append((written, Error(f"{state.effect!r} refused the state")))
+                raise ValueError(f"{new.state!r} is too large")
+            self._written.append(new)
+            await self._write_state(new, text, new.text if new.depends else None)
+            if text != new.text and not await self._is_taken(new):
+                self.attempt.TrackFX_SetOffline(track, index, True)
+                self.attempt.TrackFX_SetOffline(track, index, False)
+                self.require.TrackFX_SetNamedConfigParm(track, index, key, text)
+
+    async def restore_states(self) -> None:
+        """Takes back what write_states did outside the batch."""
+        for new in self._written:
+            with contextlib.suppress(capnp.KjException, Error, _Conflict):  # the first problem is the one to tell
+                await self._write_state(new, new.text, None)
+
+    async def _write_state(self, new: _NewState, text: str, expected: str | None) -> None:
+        track, index, key = new.effect.track._existing(), await self.effect_index(new.effect), _state_key(new.state)
+        batch, _ = await self._project._batch()
+        (await batch.expect(new.effect._guid)).TrackFX_GetFXGUID(track, index)
+        if expected is not None:
+            (await batch.expect(expected)).TrackFX_GetNamedConfigParm(track, index, key)
+        batch.require.TrackFX_SetNamedConfigParm(track, index, key, text)
+        try:
+            await batch.run()
+        except capnp.KjException as e:
+            if is_outdated(e):
+                raise _Conflict from None
+            if "REAPER reported a failure" in str(e):
+                raise Error(f"{new.state.effect!r} refused the state") from None
+            raise
+
+    async def _is_taken(self, new: _NewState) -> bool:
+        loop = asyncio.get_running_loop()
+        end = loop.time() + PATIENCE
+        while (await new.effect._read_state())[1] == new.text:
+            if loop.time() > end or not await self._project._raw.Audio_IsRunning():
+                return False
+            await asyncio.sleep(0.01)
+        return True
 
     # Notes
 

@@ -272,6 +272,26 @@ def test_a_state_changed_meanwhile_is_read_again(monkeypatch):
     run(test)
 
 
+def test_a_failed_edit_gives_effects_their_state_back():
+    async def test(project):
+        async with project.edit("add") as edit:
+            track = edit.add_track("eq")
+            first, second = edit.add_effect(track, "ReaEQ"), edit.add_effect(track, "ReaEQ")
+        default = await first.state()
+        async with project.edit("turn") as edit:
+            edit.set_parameter(first, (await first.parameters())[1].name, 0.25)
+        turned = await first.state()
+        with pytest.raises(Error, match="no effect named"):
+            async with project.edit("fails") as edit:
+                edit.set_state(second, turned)
+                edit.change_state(first, lambda _: default)
+                edit.add_effect(track, "No Such Effect")
+        assert await first.state() == turned and await second.state() == default
+        assert await project.undo() == "turn"
+
+    run(test)
+
+
 def test_a_failed_edit_leaves_nothing_behind():
     async def test(project):
         track, item = await add_melody(project)
