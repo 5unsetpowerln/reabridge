@@ -1,6 +1,10 @@
 # reabridge
 
-A REAPER extension plug-in that exposes REAPER's API to other processes.
+A REAPER extension plug-in that exposes REAPER's API to other processes over
+[Cap'n Proto RPC](https://capnproto.org/rpc.html). The interface is `schema/reaper.capnp`.
+
+The plug-in listens on `127.0.0.1:47800`, or on the address in the environment variable
+`REABRIDGE_LISTEN` when REAPER starts.
 
 ## Development
 

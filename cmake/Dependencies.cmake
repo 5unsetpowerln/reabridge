@@ -18,3 +18,15 @@ set(REAPER_SDK_INCLUDE_DIR ${reaper_sdk_SOURCE_DIR}/sdk)
 # reaper_plugin.h includes "../WDL/swell/swell.h", which resolves against this directory.
 set(WDL_INCLUDE_DIR ${wdl_SOURCE_DIR}/WDL)
 set(SWELL_DIR ${wdl_SOURCE_DIR}/WDL/swell)
+
+set(CAPNPROTO_VERSION 1.6.1)
+set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(WITH_OPENSSL OFF CACHE STRING "" FORCE)
+set(WITH_ZLIB OFF CACHE STRING "" FORCE)
+FetchContent_Declare(capnproto
+  URL https://github.com/capnproto/capnproto/archive/refs/tags/v${CAPNPROTO_VERSION}.tar.gz
+  SOURCE_SUBDIR c++
+  EXCLUDE_FROM_ALL
+)
+FetchContent_MakeAvailable(capnproto)
+set(CAPNP_SCHEMA_INCLUDE_DIR ${capnproto_SOURCE_DIR}/c++/src)

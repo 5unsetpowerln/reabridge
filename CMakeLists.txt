@@ -8,10 +8,25 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 include(cmake/Dependencies.cmake)
 
-add_library(reaper_reabridge SHARED src/plugin.cpp)
+set(GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
+set(REAPER_SCHEMA ${CMAKE_CURRENT_SOURCE_DIR}/schema/reaper.capnp)
+add_custom_command(
+  OUTPUT ${GENERATED_DIR}/reaper.capnp.h ${GENERATED_DIR}/reaper.capnp.c++
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${GENERATED_DIR}
+  COMMAND capnp_tool compile -I${CAPNP_SCHEMA_INCLUDE_DIR} --src-prefix=${CMAKE_CURRENT_SOURCE_DIR}/schema
+          -o$<TARGET_FILE:capnpc_cpp>:${GENERATED_DIR} ${REAPER_SCHEMA}
+  DEPENDS ${REAPER_SCHEMA} capnp_tool capnpc_cpp
+)
+
+add_library(reaper_reabridge SHARED
+  src/plugin.cpp
+  src/rpc_server.cpp
+  ${GENERATED_DIR}/reaper.capnp.c++
+)
 # REAPER loads only extension plug-ins whose file name starts with "reaper_".
 set_target_properties(reaper_reabridge PROPERTIES PREFIX "")
-target_include_directories(reaper_reabridge PRIVATE ${REAPER_SDK_INCLUDE_DIR} ${WDL_INCLUDE_DIR})
+target_include_directories(reaper_reabridge PRIVATE ${REAPER_SDK_INCLUDE_DIR} ${WDL_INCLUDE_DIR} ${GENERATED_DIR})
+target_link_libraries(reaper_reabridge PRIVATE CapnProto::capnp-rpc)
 
 if(NOT WIN32)
   # On Linux and macOS the SWELL functions are provided by REAPER and resolved at load time.
