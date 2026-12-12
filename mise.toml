@@ -33,3 +33,12 @@ run = [
   "scripts/reaper-headless start",
   "status=0; .dev/venv/bin/pytest python || status=$?; scripts/reaper-headless stop; exit $status",
 ]
+
+[tasks.format]
+description = "Format the C++ sources with clang-format (.clang-format)"
+env = { PIP_CACHE_DIR = "{{config_root}}/.dev/pip-cache" }
+run = [
+  "test -x .dev/tools/bin/python || python3 -m venv .dev/tools",
+  ".dev/tools/bin/pip install --quiet clang-format==23.1.5",
+  ".dev/tools/bin/clang-format -i src/*.cpp src/*.hpp",
+]

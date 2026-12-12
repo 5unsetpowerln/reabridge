@@ -46,6 +46,7 @@ Requirements: CMake, Ninja, a C++20 compiler, REAPER, Xvfb, xdotool and mise.
 | Regenerate the schema after updating the SDK | `mise run generate` |
 | Set up `.dev/venv` with the Python SDK | `mise run python:setup` |
 | Run the Python SDK's tests against a headless REAPER | `mise run test` |
+| Format the C++ sources (LLVM style, 4-space indents) | `mise run format` |
 
 The headless REAPER runs on the virtual display `:99` (override with `REABRIDGE_DISPLAY`).
 Its resource directory, home directory and logs live under `.dev/`, so nothing is written
