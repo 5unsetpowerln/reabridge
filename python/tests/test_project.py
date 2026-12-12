@@ -1,4 +1,4 @@
-"""Tests of the high-level SDK against a running REAPER (`mise run test` starts one)."""
+"""Tests of the high-level library against a running REAPER (`mise run test` starts one)."""
 
 import asyncio
 import math

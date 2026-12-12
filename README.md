@@ -6,8 +6,8 @@ REAPER's functions are in `schema/reaper.capnp`.
 
 ## The interface
 
-`tools/generate.py` generates `schema/reaper.capnp`, and the C++ server behind it, from the SDK's
-`reaper_plugin_functions.h`. Each function of REAPER's API becomes a method of `Reaper`, named in
+`tools/generate.py` generates `schema/reaper.capnp`, and the C++ server behind it, from the REAPER
+SDK's `reaper_plugin_functions.h`. Each function of REAPER's API becomes a method of `Reaper`, named in
 lower camel case (`GetTrackName` becomes `getTrackName`); the naming rules are in
 `python/src/reabridge/naming.py`.
 
@@ -37,8 +37,8 @@ Avoid functions that open a dialog in one: REAPER does other work while it is op
 
 ## Clients
 
-`python/` is the Python SDK. The package `reabridge` works on tracks, notes and effects in edits that
-cannot leave a project half changed, and `reabridge.raw` calls REAPER's API by its C names
+`python/` is the Python library. The package `reabridge` works on tracks, notes and effects in edits
+that cannot leave a project half changed, and `reabridge.raw` calls REAPER's API by its C names
 (`await reaper.GetTrackName(track)`). See `python/README.md`.
 
 The plug-in listens on `127.0.0.1:47800`, or on the address in the environment variable
@@ -53,9 +53,9 @@ Requirements: CMake, Ninja, a C++20 compiler, REAPER, Xvfb, xdotool and mise.
 | Build the plug-in | `mise run build` |
 | Start REAPER headless with the plug-in | `mise run reaper:start` |
 | Quit the headless REAPER | `mise run reaper:stop` |
-| Regenerate the schema after updating the SDK | `mise run generate` |
-| Set up `.dev/venv` with the Python SDK | `mise run python:setup` |
-| Run the Python SDK's tests against a headless REAPER | `mise run test` |
+| Regenerate the schema after updating the REAPER SDK | `mise run generate` |
+| Set up `.dev/venv` with the Python library | `mise run python:setup` |
+| Run the Python library's tests against a headless REAPER | `mise run test` |
 | Format the C++ sources (LLVM style, 4-space indents) | `mise run format` |
 
 The headless REAPER runs on the virtual display `:99` (override with `REABRIDGE_DISPLAY`).

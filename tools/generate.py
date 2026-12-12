@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generates the RPC interface of REAPER's API from the SDK's reaper_plugin_functions.h.
+"""Generates the RPC interface of REAPER's API from the REAPER SDK's reaper_plugin_functions.h.
 
   generate.py schema --header H --schema S         rewrites the schema S
   generate.py server --header H --schema S --out F  writes the C++ server to F, after checking that

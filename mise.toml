@@ -19,7 +19,7 @@ run = [
 ]
 
 [tasks."python:setup"]
-description = "Create the Python environment in .dev/venv with the SDK installed for development"
+description = "Create the Python environment in .dev/venv with the library installed for development"
 env = { PIP_CACHE_DIR = "{{config_root}}/.dev/pip-cache" }
 run = [
   "test -x .dev/venv/bin/python || python3 -m venv .dev/venv",
@@ -27,7 +27,7 @@ run = [
 ]
 
 [tasks.test]
-description = "Run the Python SDK's tests against a headless REAPER"
+description = "Run the Python library's tests against a headless REAPER"
 depends = ["build", "python:setup"]
 run = [
   "scripts/reaper-headless start",

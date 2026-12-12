@@ -1,6 +1,6 @@
 """How names of REAPER's C API map to names in the Cap'n Proto schema.
 
-tools/generate.py loads this file too, so the schema and the SDK cannot disagree.
+tools/generate.py loads this file too, so the schema and the library cannot disagree.
 """
 
 import re
