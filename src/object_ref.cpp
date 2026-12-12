@@ -11,7 +11,7 @@ namespace {
 
 using namespace std::string_view_literals;
 
-std::string guid_of(std::string_view type, void *pointer) {
+std::string guid_of(ReaProject *project, std::string_view type, void *pointer) {
     char guid[64] = "";
     if (type == "MediaTrack*"sv)
         GetSetMediaTrackInfo_String(static_cast<MediaTrack *>(pointer), "GUID",
@@ -25,6 +25,10 @@ std::string guid_of(std::string_view type, void *pointer) {
     else if (type == "TrackEnvelope*"sv)
         GetSetEnvelopeInfo_String(static_cast<TrackEnvelope *>(pointer), "GUID",
                                   guid, false);
+    else if (type == "ProjectMarker*"sv)
+        GetSetRegionOrMarkerInfo_String(project,
+                                        static_cast<ProjectMarker *>(pointer),
+                                        "GUID", guid, false);
     return guid;
 }
 
@@ -67,6 +71,10 @@ void visit_objects(ReaProject *project, std::string_view type,
                     return true;
             return false;
         });
+    } else if (type == "ProjectMarker*"sv) {
+        for (int i = 0; i < GetNumRegionsOrMarkers(project); ++i)
+            if (visit(GetRegionOrMarker(project, i, "")))
+                return;
     } else if (type == "TrackEnvelope*"sv) {
         bool found = each_track([&](MediaTrack *track) {
             for (int i = 0; i < CountTrackEnvelopes(track); ++i)
@@ -88,12 +96,12 @@ void visit_objects(ReaProject *project, std::string_view type,
 // Whether pointer is an object of type in project.
 bool exists(ReaProject *project, std::string_view type, void *pointer) {
     // ValidatePtr2 goes on accepting a source it has seen after the source was
-    // replaced and destroyed.
-    if (type != "PCM_source*"sv)
+    // replaced and destroyed, and does not know markers.
+    if (type != "PCM_source*"sv && type != "ProjectMarker*"sv)
         return ValidatePtr2(project, pointer, type.data());
     bool found = false;
     visit_objects(project, type,
-                  [&](void *source) { return found = source == pointer; });
+                  [&](void *object) { return found = object == pointer; });
     return found;
 }
 
@@ -115,7 +123,7 @@ void ObjectRef::bind(void *pointer) {
     }
     project_ = project_of(type_, pointer);
     if (project_)
-        guid_ = guid_of(type_, pointer);
+        guid_ = guid_of(project_, type_, pointer);
 }
 
 ObjectRef::~ObjectRef() {
@@ -157,13 +165,14 @@ void *ObjectRef::get() {
                "the object no longer exists, nor its project", type_);
     if (type_ == "ReaProject*"sv)
         return pointer_;
-    if (exists(project_, type_, pointer_) && guid_of(type_, pointer_) == guid_)
+    if (exists(project_, type_, pointer_) &&
+        guid_of(project_, type_, pointer_) == guid_)
         return pointer_;
 
     void *found = nullptr;
     if (!guid_.empty())
         visit_objects(project_, type_, [&](void *candidate) {
-            if (guid_of(type_, candidate) != guid_)
+            if (guid_of(project_, type_, candidate) != guid_)
                 return false;
             found = candidate;
             return true;

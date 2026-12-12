@@ -464,3 +464,46 @@ def test_destroys_a_source_once(tmp_path, at_reaper):
         await reaper.PCM_Source_CreateFromType("MIDI")  # let go of at once
 
     run(test)
+
+
+def test_follows_markers_and_regions():
+    async def test(reaper):
+        for _ in range(await reaper.GetNumRegionsOrMarkers(None)):
+            await reaper.DeleteProjectMarkerByIndex(None, 0)
+
+        async def value(marker, name):
+            return await reaper.GetRegionOrMarkerInfo_Value(None, marker, name)
+
+        async def name_of(marker):
+            return (await reaper.GetSetRegionOrMarkerInfo_String(None, marker, "P_NAME", "", False))[1]
+
+        await reaper.Undo_BeginBlock2(None)
+        verse = await reaper.AddRegionOrMarker(None, True, 4.0, 8.0, "verse", -1, 0)
+        drop = await reaper.AddRegionOrMarker(None, False, 6.0, 0.0, "drop", -1, 0)
+        await reaper.Undo_EndBlock2(None, "add", -1)
+        assert [await value(verse, n) for n in ("B_ISREGION", "D_STARTPOS", "D_ENDPOS")] == [1, 4, 8]
+        assert [await value(drop, n) for n in ("B_ISREGION", "D_STARTPOS")] == [0, 6]
+
+        for i in range(40):  # in front of both, so that their indices change
+            await reaper.AddRegionOrMarker(None, False, i / 100, 0.0, "", -1, 0)
+        await reaper.SetRegionOrMarkerInfo_Value(None, verse, "D_STARTPOS", 5.0)
+        await reaper.GetSetRegionOrMarkerInfo_String(None, verse, "P_NAME", "chorus", True)
+        assert (await name_of(verse), await value(verse, "D_STARTPOS")) == ("chorus", 5)
+        assert await name_of(drop) == "drop"
+
+        _, guid = await reaper.GetSetRegionOrMarkerInfo_String(None, verse, "GUID", "", False)
+        assert await name_of(await reaper.GetRegionOrMarker(None, -1, guid)) == "chorus"
+        assert await reaper.GetRegionOrMarker(None, 1000, "") is None
+
+        await reaper.Undo_DoUndo2(None)
+        with pytest.raises(capnp.KjException, match="no longer exists"):
+            await name_of(verse)
+        await reaper.Undo_DoRedo2(None)
+        assert (await name_of(verse), await name_of(drop)) == ("verse", "drop")
+
+        await reaper.DeleteProjectMarkerByIndex(None, int(await value(drop, "I_INDEX")))
+        await reaper.AddRegionOrMarker(None, False, 6.0, 0.0, "other", -1, 0)  # may take the place of the deleted one
+        with pytest.raises(capnp.KjException, match="no longer exists"):
+            await name_of(drop)
+
+    run(test)

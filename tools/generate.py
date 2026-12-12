@@ -43,6 +43,7 @@ HANDLES = {
     "TrackEnvelope*": "TrackEnvelope",
     "PCM_source*": "PcmSource",
     "AudioAccessor*": "AudioAccessor",
+    "ProjectMarker*": "ProjectMarker",
 }
 # Functions that create an object the caller has to destroy -> the function that does. The handle destroys it
 # when the client lets go of it, or calls that function. The object is tied to the first handle it was made from.

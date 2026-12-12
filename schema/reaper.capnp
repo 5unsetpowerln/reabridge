@@ -12,6 +12,7 @@ interface MediaItemTake {}
 interface TrackEnvelope {}
 interface PcmSource {}
 interface AudioAccessor {}
+interface ProjectMarker {}
 
 struct OptionalInt32 { value @0 :Int32; }
 struct OptionalUInt32 { value @0 :UInt32; }
@@ -2093,4 +2094,14 @@ interface Reaper {
   pcmSourceDestroy @685 (src :PcmSource) -> ();
   # Set media source of media item take. The old source will not be destroyed, it is the caller's responsibility to retrieve it and destroy it after. If source already exists in any project, it will be duplicated before being set. C/C++ code should not use this and instead use GetSetMediaItemTakeInfo() with P_SOURCE to manage ownership directly.
   setMediaItemTakeSource @686 (take :MediaItemTake, source :PcmSource) -> (result :Bool);
+  # Supply wantidx>=0 if you want a particular index number, but you'll get a different index number if wantidx is already in use. color should be 0 (default color), or ColorToNative(r,g,b)|0x1000000
+  addRegionOrMarker @687 (proj :ReaProject, isrgn :Bool, pos :Float64, rgnend :Float64, name :Text, wantidx :Int32, color :Int32) -> (result :ProjectMarker);
+  # get a single region or marker by internal index, or if index < 0, by GUID. See GetNumRegionsOrMarkers, GetRegionOrMarkerInfo_Value, SetRegionOrMarkerInfo_Value, GetSetRegionOrMarkerInfo_String
+  getRegionOrMarker @688 (proj :ReaProject, index :Int32, guidStr :Text) -> (result :ProjectMarker);
+  # "D_STARTPOS", "D_ENDPOS" (= D_STARTPOS for markers), "I_INDEX" (internal index), "I_NUMBER" (displayed index number), "I_LANENUMBER" (can be set, but returned value is read-only), "I_CUSTOMCOLOR", "I_DISPLAYEDCOLOR", "B_ISREGION", "B_UISEL", "B_HIDDEN", "B_VISIBLE" (marker and lane visible, read-only). See GetNumRegionsOrMarkers, GetRegionOrMarker, SetRegionOrMarkerInfo_Value, GetSetRegionOrMarkerInfo_String
+  getRegionOrMarkerInfoValue @689 (proj :ReaProject, regionOrMarker :ProjectMarker, parameterName :Text) -> (result :Float64);
+  # "GUID" (read-only), "P_NAME". See GetNumRegionsOrMarkers, GetRegionOrMarker, GetRegionOrMarkerInfo_Value, SetRegionOrMarkerInfo_Value
+  getSetRegionOrMarkerInfoString @690 (proj :ReaProject, regionOrMarker :ProjectMarker, parameterName :Text, string :Text, setNewValue :Bool) -> (result :Bool, string :Text);
+  # "D_STARTPOS", "D_ENDPOS" (= D_STARTPOS for markers), "I_NUMBER" (displayed index number), "I_LANENUMBER" (can be set, but returned value is read-only, "I_CUSTOMCOLOR", "B_UISEL", "B_HIDDEN". See GetNumRegionsOrMarkers, GetRegionOrMarker, GetRegionOrMarkerInfo_Value, GetSetRegionOrMarkerInfo_String
+  setRegionOrMarkerInfoValue @691 (proj :ReaProject, regionOrMarker :ProjectMarker, parameterName :Text, setNewValue :Float64) -> (result :Float64);
 }
