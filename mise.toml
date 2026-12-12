@@ -1,0 +1,12 @@
+[tasks.build]
+description = "Build the REAPER extension plug-in"
+run = ["cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug", "cmake --build build"]
+
+[tasks."reaper:start"]
+description = "Start REAPER headless with the built plug-in"
+depends = ["build"]
+run = "scripts/reaper-headless start"
+
+[tasks."reaper:stop"]
+description = "Quit the headless REAPER"
+run = "scripts/reaper-headless stop"

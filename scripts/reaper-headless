@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Runs REAPER on a virtual X display, with its resource directory and every file it
+# writes kept under .dev/, and the built plug-in linked into its UserPlugins.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+dev=$root/.dev
+home=$dev/home
+resources=$dev/reaper
+display=${REABRIDGE_DISPLAY:-:99}
+export DISPLAY=$display
+
+start() {
+  mkdir -p "$home" "$resources/UserPlugins"
+  [[ -e $resources/reaper.ini ]] || : >"$resources/reaper.ini"
+  ln -sf "$root/build/reaper_reabridge.so" "$resources/UserPlugins/reaper_reabridge.so"
+
+  if ! xdotool getdisplaygeometry >/dev/null 2>&1; then
+    setsid Xvfb "$display" -screen 0 1600x900x24 -nolisten tcp >"$dev/xvfb.log" 2>&1 </dev/null &
+    echo $! >"$dev/xvfb.pid"
+    timeout 10 bash -c 'until xdotool getdisplaygeometry >/dev/null 2>&1; do sleep 0.1; done'
+  fi
+
+  env HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_CACHE_HOME="$home/.cache" \
+    XDG_DATA_HOME="$home/.local/share" XDG_STATE_HOME="$home/.local/state" \
+    setsid reaper -nosplash -new -cfgfile "$resources/reaper.ini" >"$dev/reaper.log" 2>&1 </dev/null &
+  echo $! >"$dev/reaper.pid"
+  timeout 30 xdotool search --sync --onlyvisible --name '^REAPER v' >/dev/null
+}
+
+stop() {
+  if [[ -f $dev/reaper.pid ]]; then
+    local pid
+    pid=$(<"$dev/reaper.pid")
+    local window
+    if window=$(xdotool search --onlyvisible --name '^REAPER v' 2>/dev/null | head -1) && [[ -n $window ]]; then
+      xdotool windowfocus --sync "$window" key ctrl+q
+    fi
+    timeout 15 tail --pid="$pid" -f /dev/null || kill "$pid" 2>/dev/null || true
+    rm -f "$dev/reaper.pid"
+  fi
+  if [[ -f $dev/xvfb.pid ]]; then
+    kill "$(<"$dev/xvfb.pid")" 2>/dev/null || true
+    rm -f "$dev/xvfb.pid"
+  fi
+}
+
+case ${1:-} in
+  start) start ;;
+  stop) stop ;;
+  *) echo "usage: $0 start|stop" >&2; exit 2 ;;
+esac
