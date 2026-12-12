@@ -50,10 +50,28 @@ def split_path(path: str) -> tuple[str, str]:
     return _flavor(path).split(path)
 
 
+async def _is_directory(r: raw.Reaper, path: str) -> bool:
+    """Looks at what REAPER lists, as file_exists is true for directories only on some systems."""
+    for entries in (r.EnumerateFiles, r.EnumerateSubdirectories):
+        await entries(path, -1)  # read the disk again
+        if await entries(path, 0):
+            return True
+    # An empty one is told from a missing one by its parent.
+    parent, name = split_path(path)
+    normcase = _flavor(path).normcase
+    await r.EnumerateSubdirectories(parent, -1)
+    for index in itertools.count():
+        entry = await r.EnumerateSubdirectories(parent, index)
+        if not entry:
+            return False
+        if normcase(entry) == normcase(name):
+            return True
+
+
 async def make_directory_of(r: raw.Reaper, path: str) -> None:
     directory, _ = split_path(path)
-    await r.RecursiveCreateDirectory(directory, 0)
-    if not await r.file_exists(directory):  # true for directories too
+    # The answer is 0 both for a directory that was there and for one that cannot be made.
+    if not await r.RecursiveCreateDirectory(directory, 0) and not await _is_directory(r, directory):
         raise Error(f"REAPER cannot make the directory {directory}")
 
 

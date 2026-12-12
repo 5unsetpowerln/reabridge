@@ -273,11 +273,12 @@ def test_a_batch_fails_when_what_was_read_has_changed():
     run(test)
 
 
-def test_takes_sizes(tmp_path):
+def test_takes_sizes(tmp_path, at_reaper):
     async def test(reaper):
-        assert await reaper.RecursiveCreateDirectory(str(tmp_path / "a" / "b"), 0) > 0
+        assert await reaper.RecursiveCreateDirectory(at_reaper(tmp_path / "a" / "b"), 0) > 0
         assert (tmp_path / "a" / "b").is_dir()
-        assert await reaper.RecursiveCreateDirectory("/proc/a", 0) == 0
+        (tmp_path / "file").touch()
+        assert await reaper.RecursiveCreateDirectory(at_reaper(tmp_path / "file" / "a"), 0) == 0
 
     run(test)
 

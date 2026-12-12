@@ -66,6 +66,14 @@ The Windows build makes `build/windows/reaper_reabridge.dll`. It needs, under `.
   `xwin splat --output .dev/xwin/sdk` ([xwin](https://github.com/Jake-Shadle/xwin)), which asks you to
   accept Microsoft's license
 
+To test against a REAPER for Windows from WSL, give pytest the address the plug-in listens on and a
+directory on a Windows drive. The tests delete the tracks of the open project, so use a REAPER started
+for them, with its own settings (`reaper.exe -newinst -cfgfile <full path of a reaper.ini>`):
+
+```sh
+REABRIDGE_HOST=<address> .dev/venv/bin/pytest python --basetemp=/mnt/c/<empty directory>
+```
+
 The headless REAPER runs on the virtual display `:99` (override with `REABRIDGE_DISPLAY`).
 Its resource directory, home directory and logs live under `.dev/`, so nothing is written
 to the user's REAPER configuration. The plug-in's messages go to `.dev/reaper.log`.

@@ -324,19 +324,19 @@ async def close_tab(project):
     await project._raw.Main_OnCommand(40860, 0)
 
 
-def test_works_on_the_project_of_a_path_whatever_is_in_front(tmp_path):
+def test_works_on_the_project_of_a_path_whatever_is_in_front(tmp_path, at_reaper):
     a_path, b_path = tmp_path / "a" / "song.rpp", tmp_path / "b" / "song.rpp"
 
     async def main():
         with pytest.raises(Error, match="does not exist"):
-            async with connect(a_path):
+            async with connect(at_reaper(a_path)):
                 pass
-        async with connect(a_path, create=True) as a:
-            assert a.path == str(a_path) and a_path.exists()
+        async with connect(at_reaper(a_path), create=True) as a:
+            assert a.path == at_reaper(a_path) and a_path.exists()
             track, item = await add_melody(a)
             async with a.edit("add a synth") as edit:
                 edit.add_effect(track, "ReaSynth")
-            async with connect(b_path, create=True) as b:  # now in front
+            async with connect(at_reaper(b_path), create=True) as b:  # now in front
                 async with b.edit("add") as edit:
                     edit.add_track("of b")
                 async with a.edit("change a") as edit:
@@ -348,9 +348,9 @@ def test_works_on_the_project_of_a_path_whatever_is_in_front(tmp_path):
                 assert (round((await a.tempo()).bpm), round((await b.tempo()).bpm)) == (60, 120)
                 await a.save()
                 assert "of a" in a_path.read_text() and "of b" not in b_path.read_text()
-                assert (await a._raw.EnumProjects(-1))[1] == str(b_path)
-                await a.render(tmp_path / "new" / "a.wav")
-                assert (await a._raw.EnumProjects(-1))[1] == str(b_path)
+                assert (await a._raw.EnumProjects(-1))[1] == at_reaper(b_path)
+                await a.render(at_reaper(tmp_path / "new" / "a.wav"))
+                assert (await a._raw.EnumProjects(-1))[1] == at_reaper(b_path)
                 with wave.open(str(tmp_path / "new" / "a.wav")) as audio:
                     assert audio.getnframes() / audio.getframerate() == pytest.approx(12 + 1, abs=0.1)
                     assert any(audio.readframes(audio.getnframes()))
@@ -358,7 +358,7 @@ def test_works_on_the_project_of_a_path_whatever_is_in_front(tmp_path):
                 assert await names(b) == ["of b"]
 
                 # Other spellings of the path reach the same tab.
-                async with connect(f"/{tmp_path}//x/../a/song.rpp") as same:
+                async with connect(at_reaper(tmp_path) + "//x/../a/song.rpp") as same:
                     assert await names(same) == ["melody"]
                 await b.save()  # REAPER asks before it closes one with changes
                 await close_tab(b)
@@ -368,7 +368,7 @@ def test_works_on_the_project_of_a_path_whatever_is_in_front(tmp_path):
                 await b.save()
             await a.save()
             await close_tab(a)
-            async with connect(a_path) as reopened:
+            async with connect(at_reaper(a_path)) as reopened:
                 assert await names(reopened) == ["melody"]
                 # The track of before is found again only if REAPER puts the project where it was.
                 (found,) = await reopened.tracks()
@@ -381,17 +381,17 @@ def test_works_on_the_project_of_a_path_whatever_is_in_front(tmp_path):
     asyncio.run(main())
 
 
-def test_never_touches_the_file_that_replaced_the_project(tmp_path):
+def test_never_touches_the_file_that_replaced_the_project(tmp_path, at_reaper):
     async def main():
-        async with connect(tmp_path / "other.rpp", create=True) as other:
+        async with connect(at_reaper(tmp_path / "other.rpp"), create=True) as other:
             async with other.edit("add") as edit:
                 edit.add_track("other")
             await other.save()
             await close_tab(other)
-        async with connect(tmp_path / "song.rpp", create=True) as project:
+        async with connect(at_reaper(tmp_path / "song.rpp"), create=True) as project:
             track, _ = await add_melody(project)
             await project.save()
-            await replace_the_file_of_its_tab(project, tmp_path / "other.rpp")
+            await replace_the_file_of_its_tab(project, at_reaper(tmp_path / "other.rpp"))
             for use in (project.tracks, project.save, project.undo, track.read, project.tempo):
                 with pytest.raises(Error, match="no longer"):
                     await use()
@@ -399,15 +399,15 @@ def test_never_touches_the_file_that_replaced_the_project(tmp_path):
                 async with project.edit("add") as edit:
                     edit.add_track("wrong")
             with pytest.raises(Error, match="no longer open"):
-                await project.render(tmp_path / "x.wav")
-            async with connect(tmp_path / "other.rpp") as other:
+                await project.render(at_reaper(tmp_path / "x.wav"))
+            async with connect(at_reaper(tmp_path / "other.rpp")) as other:
                 assert await names(other) == ["other"]
                 await close_tab(other)
 
     asyncio.run(main())
 
 
-def test_saves_a_project_that_has_no_file(tmp_path):
+def test_saves_a_project_that_has_no_file(tmp_path, at_reaper):
     async def test(project):
         assert project.path is None
         await add_melody(project)
@@ -415,49 +415,52 @@ def test_saves_a_project_that_has_no_file(tmp_path):
             await project.save()
         (tmp_path / "taken.rpp").write_text("precious")
         with pytest.raises(Error, match="already exists"):
-            await project.save(tmp_path / "taken.rpp")
+            await project.save(at_reaper(tmp_path / "taken.rpp"))
         assert (tmp_path / "taken.rpp").read_text() == "precious"
-        with pytest.raises(Error, match="cannot make the directory"):
-            await project.save("/proc/nope/song.rpp")
+        for nowhere in (tmp_path / "taken.rpp", tmp_path / "taken.rpp" / "nope"):
+            with pytest.raises(Error, match="cannot make the directory"):
+                await project.save(at_reaper(nowhere / "song.rpp"))
         for bad in ("song.rpp", "/tmp/song.wav", "/tmp/.rpp"):
             with pytest.raises(ValueError, match="path must"):
                 await project.save(bad)
-        await project.save(tmp_path / "song.rpp")
-        assert project.path == str(tmp_path / "song.rpp")
+        (tmp_path / "empty").mkdir()
+        await project.save(at_reaper(tmp_path / "empty" / "song.rpp"))
+        assert project.path == at_reaper(tmp_path / "empty" / "song.rpp")
         assert await names(project) == ["melody"]
         async with project.edit("add") as edit:
             edit.add_track("second")
         await project.save()
-        assert "second" in (tmp_path / "song.rpp").read_text()
+        assert "second" in (tmp_path / "empty" / "song.rpp").read_text()
         await project._raw.Main_OnCommand(41929, 0)  # an unsaved project for the other tests
         await close_tab(project)
 
     run(test)
 
 
-def test_paths_for_windows_are_understood_anywhere():
+def test_paths_are_understood_for_any_system():
     check = reabridge.files.check_path
+    assert check("//songs//x/../song.rpp", ".rpp") == "/songs/song.rpp"
     assert check("C:/songs/../a/Song.RPP", ".rpp") == "C:\\a\\Song.RPP"
     assert reabridge.files.split_path("C:\\a\\Song.RPP") == ("C:\\a", "Song.RPP")
 
 
-def test_renders_to_a_wav_file(tmp_path):
+def test_renders_to_a_wav_file(tmp_path, at_reaper):
     path = tmp_path / "out.wav"
 
     async def test(project):
         with pytest.raises(Error, match="empty"):
-            await project.render(str(path))
+            await project.render(at_reaper(path))
         track, _ = await add_melody(project)
         async with project.edit("add a synth") as edit:
             edit.add_effect(track, "ReaSynth")
         before = await project._raw.GetSetProjectInfo_String(None, "RENDER_PATTERN", "", False)
-        await project.render(str(path))
+        await project.render(at_reaper(path))
         assert await project._raw.GetSetProjectInfo_String(None, "RENDER_PATTERN", "", False) == before
         with wave.open(str(path)) as audio:
             assert audio.getnframes() / audio.getframerate() == pytest.approx(6 + 1, abs=0.1)  # 12 quarters, and the tail
             assert any(audio.readframes(audio.getnframes()))
         with pytest.raises(Error, match="already exists"):
-            await project.render(str(path))
+            await project.render(at_reaper(path))
         with pytest.raises(ValueError):
             await project.render("relative.wav")
 
