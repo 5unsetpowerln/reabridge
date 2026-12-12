@@ -178,6 +178,13 @@ class Batch:
         self.cleanup = Reaper(recorders.cleanup)
         self.recovery = Reaper(recorders.recovery)
 
+    async def expect(self, text: str | None) -> Reaper:
+        """Like attempt, but a call on it fails the batch unless the first text it answers is this.
+
+        None expects no text. Checks that what was read before making the batch still holds.
+        """
+        return Reaper((await self._client.expect(**({} if text is None else {"text": text}))).reaper)
+
     async def run(self) -> None:
         """Runs the recorded calls, and raises what made them fail."""
         await self._client.run()

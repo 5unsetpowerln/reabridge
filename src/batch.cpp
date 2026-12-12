@@ -88,8 +88,10 @@ void Recording::run() {
 class RecordingCaller final : public Caller {
   public:
     RecordingCaller(std::shared_ptr<Recording> recording,
-                    std::deque<Recording::Step> Recording::*steps, bool strict)
-        : recording_(std::move(recording)), steps_(steps), strict_(strict) {}
+                    std::deque<Recording::Step> Recording::*steps,
+                    Expectation expectation)
+        : recording_(std::move(recording)), steps_(steps),
+          expectation_(std::move(expectation)) {}
 
     std::shared_ptr<Turn> take_turn(const char *function) override {
         KJ_REQUIRE(!recording_->closed, "the batch was already run", function);
@@ -99,7 +101,7 @@ class RecordingCaller final : public Caller {
         return std::make_shared<RecordedTurn>(recording_, steps.back());
     }
 
-    bool strict() const override { return strict_; }
+    Expectation expectation() const override { return expectation_; }
 
   private:
     class RecordedTurn final : public Turn {
@@ -133,7 +135,7 @@ class RecordingCaller final : public Caller {
 
     std::shared_ptr<Recording> recording_;
     std::deque<Recording::Step> Recording::*steps_;
-    bool strict_;
+    Expectation expectation_;
 };
 
 class BatchServer final : public rpc::Batch::Server {
@@ -144,10 +146,20 @@ class BatchServer final : public rpc::Batch::Server {
   protected:
     kj::Promise<void> calls(CallsContext context) override {
         auto results = context.getResults();
-        results.setAttempt(record(&Recording::calls, false));
-        results.setRequire(record(&Recording::calls, true));
-        results.setCleanup(record(&Recording::cleanup, false));
-        results.setRecovery(record(&Recording::recovery, false));
+        results.setAttempt(record(&Recording::calls, {}));
+        results.setRequire(record(&Recording::calls, {.success = true}));
+        results.setCleanup(record(&Recording::cleanup, {}));
+        results.setRecovery(record(&Recording::recovery, {}));
+        return kj::READY_NOW;
+    }
+
+    kj::Promise<void> expect(ExpectContext context) override {
+        auto params = context.getParams();
+        std::optional<std::string> text;
+        if (params.hasText())
+            text = std::string(params.getText());
+        context.getResults().setReaper(
+            record(&Recording::calls, {.text = std::move(text)}));
         return kj::READY_NOW;
     }
 
@@ -165,9 +177,10 @@ class BatchServer final : public rpc::Batch::Server {
 
   private:
     rpc::Reaper::Client record(std::deque<Recording::Step> Recording::*steps,
-                               bool strict) {
+                               Expectation expectation) {
         return make_reaper_server(
-            std::make_unique<RecordingCaller>(recording_, steps, strict),
+            std::make_unique<RecordingCaller>(recording_, steps,
+                                              std::move(expectation)),
             handles_);
     }
 

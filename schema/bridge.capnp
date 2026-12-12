@@ -32,4 +32,10 @@ interface Batch {
 
   run @1 () -> ();
   # Runs the batch, once. Throws what made it fail.
+
+  expect @2 (text :Text) -> (reaper :Reaper);
+  # Like attempt, but a call on it fails the batch unless the first text it answers is this text, or
+  # it answers none when this is null. Checks that what the client read earlier still holds, such
+  # as which effect is at an index. Use the Reaper only once it has arrived: calls made on it
+  # before that may be recorded after later calls.
 }

@@ -236,3 +236,30 @@ def test_nothing_comes_between_the_calls_of_a_batch():
             assert await read_while_others_write(batch.attempt, batch.run) == {200}
 
     run(test)
+
+
+def test_a_batch_fails_when_what_was_read_has_changed():
+    async def test(reaper):
+        await reaper.InsertTrackAtIndex(0, False)
+        track = await reaper.GetTrack(None, 0)
+        for name in ("ReaEQ", "ReaComp"):
+            assert await reaper.TrackFX_AddByName(track, name, False, -1) >= 0
+        equalizer, compressor = [await reaper.TrackFX_GetFXGUID(track, i) for i in range(2)]
+        assert equalizer.startswith("{") and equalizer != compressor
+        assert await reaper.TrackFX_GetFXGUID(track, 2) is None
+
+        async def delete_second(expected_guid):
+            batch = await reaper.batch()
+            (await batch.expect(None)).TrackFX_GetFXGUID(track, 2)
+            (await batch.expect(expected_guid)).TrackFX_GetFXGUID(track, 1)
+            batch.require.TrackFX_Delete(track, 1)
+            await batch.run()
+
+        with pytest.raises(Exception, match="what was read earlier has changed"):
+            await delete_second(equalizer)
+        assert await reaper.TrackFX_GetCount(track) == 2
+        await delete_second(compressor)
+        assert await reaper.TrackFX_GetFXGUID(track, 0) == equalizer
+        assert await reaper.TrackFX_GetCount(track) == 1
+
+    run(test)

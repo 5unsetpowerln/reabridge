@@ -23,7 +23,6 @@ class DirectCaller final : public Caller {
     std::shared_ptr<Turn> take_turn(const char *) override {
         return main_thread_.take_turn();
     }
-    bool strict() const override { return false; }
 
   private:
     MainThread &main_thread_;

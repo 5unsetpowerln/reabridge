@@ -111,7 +111,7 @@ def classify(name, doc, ret, params_text):
         fn.ret_kind = "void"
     elif fn.ret in SCALARS:
         fn.ret_kind, (fn.ret_capnp, fn.ret_cxx) = "scalar", SCALARS[fn.ret]
-    elif fn.ret == "const char*":
+    elif fn.ret in ("const char*", "GUID*"):
         fn.ret_kind, fn.ret_capnp = "text", "Text"
     elif fn.ret in HANDLES:
         fn.ret_kind, fn.ret_capnp, fn.ret_cxx = "handle", HANDLES[fn.ret], fn.ret
@@ -303,7 +303,7 @@ def render_method(f):
     o.append(f'    if (!::{f.name}) KJ_UNIMPLEMENTED("{f.name} is not in this version of REAPER");')
     o.append("    auto params = context.getParams();")
     o.append(f'    auto turn = caller_->take_turn("{f.name}");')
-    o.append("    bool strict = caller_->strict();")
+    o.append("    auto expected = caller_->expectation();")
     if f.ret_kind == "handle":
         # Lets later calls use the handle before this one has run.
         o.append(f'    auto resultRef = std::make_shared<ObjectRef>("{f.ret}");')
@@ -382,7 +382,13 @@ def render_method(f):
     if f.ret_kind == "void":
         body.append(f"      {call};")
     elif f.ret_kind == "text":
-        body.append(f"      const char* result = {call};")
+        if f.ret == "GUID*":
+            body.append(f"      const GUID* guid = {call};")
+            body.append("      char buffer[64] = \"\";")
+            body.append("      if (guid) ::guidToString(guid, buffer);")
+            body.append("      const char* result = guid ? buffer : nullptr;")
+        else:
+            body.append(f"      const char* result = {call};")
         returned.append("result ? std::optional<std::string>(result) : std::nullopt")
     elif f.ret_kind == "handle":
         body.append(f"      void* result = {call};")
@@ -392,7 +398,10 @@ def render_method(f):
         body.append(f"      {f.ret_cxx} result = {call};")
         returned.append("result")
     if f.ret_kind != "void":
-        body.append(f'      check_result(strict, "{f.name}", result);')
+        body.append(f'      expected.check_result("{f.name}", result);')
+    texts = (["result"] if f.ret_kind == "text" else []) + [
+        v(p) if p.kind == "out_cstr" else f"{v(p)}.c_str()" for p in f.outputs() if p.capnp_type == "Text"]
+    body.append(f'      expected.check_text("{f.name}", {texts[0] if texts else "nullptr"});')
     for p in f.outputs():
         if p.kind == "out_cstr":
             returned.append(f"std::string({v(p)} ? {v(p)} : \"\")")
@@ -402,7 +411,7 @@ def render_method(f):
 
     run_captures = ", ".join([f"{n} = kj::mv({n})" for n in captures] + [v(p) + "Ref" for p in handles]
                              + (["resultRef"] if f.ret_kind == "handle" else []))
-    run_captures = ", ".join(filter(None, ["strict", run_captures]))
+    run_captures = ", ".join(filter(None, ["expected", run_captures]))
     run = [f"run_in(*turn, [{run_captures}]() mutable {{"] + body + ["    })"]
 
     # Writing the results, back on the server thread.
@@ -428,7 +437,7 @@ def render_method(f):
     then = [f".then([{', '.join(['context'] + result_handle)}](auto out) mutable {{"] + write + ["    });"]
     if handles:
         o.append(f"    return kj::joinPromises(kj::arr({', '.join('kj::mv(' + v(p) + 'Handle)' for p in handles)}))")
-        o.append(f"        .then([{', '.join(['turn', 'strict'] + captures + result_ref)}](kj::Array<std::shared_ptr<ObjectRef>> handles) mutable {{")
+        o.append(f"        .then([{', '.join(['turn', 'expected'] + captures + result_ref)}](kj::Array<std::shared_ptr<ObjectRef>> handles) mutable {{")
         for i, p in enumerate(handles):
             o.append(f"      auto {v(p)}Ref = kj::mv(handles[{i}]);")
         o.append("      return " + run[0])

@@ -3,6 +3,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <type_traits>
 
@@ -16,6 +17,33 @@ namespace reabridge {
 // fail, if anything.
 using Job =
     std::function<kj::Maybe<kj::Exception>(kj::Maybe<const kj::Exception &>)>;
+
+// What the calls on a Reaper capability must answer not to be errors.
+struct Expectation {
+    // REAPER must not report failure through the return value.
+    bool success = false;
+    // The first text answered must be this one, where nullopt stands for none.
+    std::optional<std::optional<std::string>> text;
+
+    template <typename T>
+    void check_result(const char *function, const T &result) const {
+        bool failed = false;
+        if constexpr (std::is_same_v<T, bool>)
+            failed = !result;
+        else if constexpr (std::is_same_v<T, int>)
+            failed = result < 0;
+        else if constexpr (std::is_pointer_v<T>)
+            failed = result == nullptr;
+        KJ_REQUIRE(!(success && failed), "REAPER reported a failure", function);
+    }
+
+    void check_text(const char *function, const char *answered) const {
+        if (!text)
+            return;
+        bool matches = answered ? *text == answered : !*text;
+        KJ_REQUIRE(matches, "what was read earlier has changed", function);
+    }
+};
 
 // Decides when the calls that arrive at a Reaper capability run. Used on the
 // RPC thread.
@@ -33,8 +61,7 @@ class Caller {
     virtual ~Caller() = default;
     virtual std::shared_ptr<Turn> take_turn(const char *function) = 0;
 
-    // Whether a failure REAPER reports through a return value is an error.
-    virtual bool strict() const = 0;
+    virtual Expectation expectation() const { return {}; }
 };
 
 // Runs f in turn, and resolves in the calling thread's event loop with what f
@@ -68,19 +95,6 @@ auto run_in(Caller::Turn &turn, F f) -> kj::Promise<std::invoke_result_t<F>> {
         }
     });
     return kj::mv(paf.promise);
-}
-
-// Throws when strict and result is how REAPER's functions report failure.
-template <typename T>
-void check_result(bool strict, const char *function, const T &result) {
-    bool failed = false;
-    if constexpr (std::is_same_v<T, bool>)
-        failed = !result;
-    else if constexpr (std::is_same_v<T, int>)
-        failed = result < 0;
-    else if constexpr (std::is_pointer_v<T>)
-        failed = result == nullptr;
-    KJ_REQUIRE(!(strict && failed), "REAPER reported a failure", function);
 }
 
 } // namespace reabridge
