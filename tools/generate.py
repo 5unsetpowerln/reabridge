@@ -33,7 +33,7 @@ SCALARS = {
     "float": ("Float32", "float"),
     "INT64": ("Int64", "INT64"),
 }
-# C pointer type -> Cap'n Proto interface. A handle is checked with ValidatePtr2 before every use.
+# C pointer type -> Cap'n Proto interface. A handle is an ObjectRef (src/object_ref.hpp), looked up before every use.
 HANDLES = {
     "ReaProject*": "ReaProject",
     "MediaTrack*": "MediaTrack",
@@ -244,6 +244,7 @@ def render_server(functions):
         "#include <tuple>",
         "",
         '#include "handles.hpp"',
+        '#include "object_ref.hpp"',
         '#include "main_thread.hpp"',
         '#include "reaper.capnp.h"',
         '#include "reaper_api.hpp"',
@@ -327,7 +328,7 @@ def render_method(f):
     # The call itself, on the main thread.
     body = []
     for p in handles:
-        body.append(f'      check_handle({v(p)}, "{p.handle}", {str(p.nullable).lower()});')
+        body.append(f"      void* {v(p)} = address_of({v(p)}Ref, {str(p.nullable).lower()});")
     args = []
     for p in f.params:
         if p.kind == "in":
@@ -370,7 +371,8 @@ def render_method(f):
         returned.append("result ? std::optional<std::string>(result) : std::nullopt")
     elif f.ret_kind == "handle":
         body.append(f"      void* result = {call};")
-        returned.append("result")
+        body.append("      if (result) resultRef->bind(result);")
+        returned.append("result != nullptr")
     else:
         body.append(f"      {f.ret_cxx} result = {call};")
         returned.append("result")
@@ -381,7 +383,8 @@ def render_method(f):
             returned.append(f"std::string({v(p)}.c_str())" if p.kind.endswith("text") else v(p))
     body.append(f"      return std::make_tuple({', '.join(returned)});")
 
-    run_captures = ", ".join([f"{n} = kj::mv({n})" for n in captures] + [v(p) for p in handles])
+    run_captures = ", ".join([f"{n} = kj::mv({n})" for n in captures] + [v(p) + "Ref" for p in handles]
+                             + (["resultRef"] if f.ret_kind == "handle" else []))
     run = [f"main_thread_.run([{run_captures}]() mutable {{"] + body + ["    })"]
 
     # Writing the results, back on the server thread.
@@ -398,16 +401,19 @@ def render_method(f):
         if kind == "text" and name == "result":
             write.append(f"      if ({value}) results.setResult(*{value});")
         elif kind == "handle":
-            write.append(f"      if ({value}) results.setResult({handle_set(f.ret)}.wrap({value}));")
+            write.append(f"      if ({value}) results.setResult({handle_set(f.ret)}.wrap(resultRef));")
         else:
             write.append(f"      results.set{cap(name)}({value});")
 
-    then = [".then([this, context](auto out) mutable {"] + write + ["    });"]
+    result_ref = ["resultRef"] if f.ret_kind == "handle" else []
+    if result_ref:
+        o.append(f'    auto resultRef = std::make_shared<ObjectRef>("{f.ret}");')
+    then = [f".then([{', '.join(['this', 'context'] + result_ref)}](auto out) mutable {{"] + write + ["    });"]
     if handles:
         o.append(f"    return kj::joinPromises(kj::arr({', '.join('kj::mv(' + v(p) + 'Handle)' for p in handles)}))")
-        o.append(f"        .then([this, {', '.join(captures + ['context'])}](kj::Array<void*> handles) mutable {{")
+        o.append(f"        .then([this, {', '.join(captures + result_ref + ['context'])}](kj::Array<std::shared_ptr<ObjectRef>> handles) mutable {{")
         for i, p in enumerate(handles):
-            o.append(f"      void* {v(p)} = handles[{i}];")
+            o.append(f"      auto {v(p)}Ref = kj::mv(handles[{i}]);")
         o.append("      return " + run[0])
         o += ["  " + line for line in run[1:-1]]
         o.append("      });")

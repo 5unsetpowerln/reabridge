@@ -14,9 +14,10 @@ lower camel case (`GetTrackName` becomes `getTrackName`); the naming rules are i
   ending in `InOut` become both, and those ending in `InOptional` become optional structs. A string
   buffer and its `_sz` size become one `Text`, and a `const char*` with a `_sz` size one `Data`
   (MIDI bytes). The return value is the result `result`.
-- Projects, tracks, items, takes and envelopes are capabilities. The plug-in checks with
-  `ValidatePtr2` that one is still alive before every call that uses it, and fails the call if not.
-  A missing project means the current one.
+- Projects, tracks, items, takes and envelopes are capabilities. One refers to its object by GUID,
+  since REAPER reuses the addresses of deleted objects: it never reaches another object, follows
+  its own through undo and redo, and fails the call when the object no longer exists. Projects have
+  no GUID, so one is only checked to be open. A missing project means the current one.
 - A function is left out when the direction or the type of a parameter cannot be told from the
   header (window handles, LICE bitmaps, callbacks and so on). `mise run generate` lists them.
 - The schema is committed, and an ordinal never changes once given. The build fails when the

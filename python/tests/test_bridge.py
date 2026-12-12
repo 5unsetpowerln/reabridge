@@ -81,6 +81,51 @@ def test_fails_a_call_on_a_deleted_object():
     run(test)
 
 
+def test_a_handle_never_reaches_another_object():
+    async def test(reaper):
+        for _ in range(20):  # REAPER often reuses the address of what it freed
+            await reaper.InsertTrackAtIndex(0, True)
+            deleted = await reaper.GetTrack(None, 0)
+            await reaper.DeleteTrack(deleted)
+            await reaper.InsertTrackAtIndex(0, True)
+            with pytest.raises(Exception, match="no longer exists"):
+                await reaper.GetTrackName(deleted)
+
+    run(test)
+
+
+def test_handles_follow_their_objects_through_undo_and_redo():
+    async def test(reaper):
+        await reaper.Undo_BeginBlock2(None)
+        tracks = []
+        for i in range(6):
+            await reaper.InsertTrackAtIndex(i, True)
+            tracks.append(await reaper.GetTrack(None, i))
+            await reaper.GetSetMediaTrackInfo_String(tracks[i], "P_NAME", f"track {i}", True)
+        item = await reaper.CreateNewMIDIItemInProj(tracks[3], 1.0, 2.0, False)
+        take = await reaper.GetActiveTake(item)
+        await reaper.MIDI_InsertNote(take, False, False, 0, 480, 0, 60, 100, False)
+        volume = await reaper.GetTrackEnvelopeByChunkName(tracks[3], "<VOLENV2")
+        # REAPER keeps an envelope in the undo state only once it is active.
+        for name in ("ACTIVE", "VISIBLE"):
+            assert (await reaper.GetSetEnvelopeInfo_String(volume, name, "1", True))[0]
+        assert await reaper.InsertEnvelopePoint(volume, 0.5, 1.0, 0, 0.0, False, None)
+        await reaper.Undo_EndBlock2(None, "create tracks", -1)
+
+        for _ in range(5):
+            assert await reaper.Undo_DoUndo2(None)
+            with pytest.raises(Exception, match="no longer exists"):
+                await reaper.GetTrackName(tracks[0])
+            assert await reaper.Undo_DoRedo2(None)
+            names = [(await reaper.GetTrackName(track))[1] for track in tracks]
+            assert names == [f"track {i}" for i in range(6)]
+            assert await reaper.GetMediaItemInfo_Value(item, "D_POSITION") == pytest.approx(1.0)
+            assert (await reaper.MIDI_CountEvts(take))[1] == 1
+            assert (await reaper.GetEnvelopeName(volume))[1] == "Volume"
+
+    run(test)
+
+
 def test_runs_concurrent_calls_together():
     async def test(reaper):
         versions = await asyncio.gather(*(reaper.GetAppVersion() for _ in range(100)))

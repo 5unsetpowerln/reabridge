@@ -31,7 +31,7 @@ add_custom_command(
 add_library(reaper_reabridge SHARED
   src/plugin.cpp
   src/main_thread.cpp
-  src/handles.cpp
+  src/object_ref.cpp
   src/rpc_server.cpp
   ${GENERATED_DIR}/reaper.capnp.c++
   ${GENERATED_DIR}/reaper_server.cpp
