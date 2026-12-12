@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import os
+import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -210,10 +211,34 @@ def _reaper_schema():
     return capnp.load(str(Path(__file__).with_name("reaper.capnp")), imports=[pycapnp_dir])
 
 
+class _Loop(threading.local):
+    """pycapnp's event loop of a thread, which can run only once and so is shared."""
+
+    users = 0
+    context: Any = None
+
+
+_loop = _Loop()
+
+
+@contextlib.asynccontextmanager
+async def _event_loop() -> AsyncIterator[None]:
+    if _loop.users == 0:
+        _loop.context = capnp.kj_loop()
+        await _loop.context.__aenter__()
+    _loop.users += 1
+    try:
+        yield
+    finally:
+        _loop.users -= 1
+        if _loop.users == 0:
+            await _loop.context.__aexit__(None, None, None)
+
+
 @contextlib.asynccontextmanager
 async def connect(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> AsyncIterator[Connection]:
     """Connects to the plug-in, running pycapnp's event loop for as long as the connection is open."""
-    async with capnp.kj_loop():
+    async with _event_loop():
         stream = await capnp.AsyncIoStream.create_connection(host, port)
         client = capnp.TwoPartyClient(stream)
         try:

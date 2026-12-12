@@ -280,3 +280,24 @@ def test_takes_sizes(tmp_path):
         assert await reaper.RecursiveCreateDirectory("/proc/a", 0) == 0
 
     run(test)
+
+
+def test_connections_of_a_thread_overlap_in_any_order():
+    async def count(entered, leave):
+        async with raw.connect(HOST, PORT) as reaper:
+            entered.set()
+            await leave.wait()
+            return await reaper.CountTracks(None)
+
+    async def main():
+        first, second, leave_first, leave_second = (asyncio.Event() for _ in range(4))
+        tasks = [asyncio.create_task(count(first, leave_first)), asyncio.create_task(count(second, leave_second))]
+        await first.wait()
+        await second.wait()
+        leave_first.set()
+        assert await tasks[0] >= 0
+        leave_second.set()
+        assert await tasks[1] >= 0
+
+    asyncio.run(main())
+    asyncio.run(main())
