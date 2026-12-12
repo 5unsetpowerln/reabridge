@@ -9,6 +9,18 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 include(cmake/Dependencies.cmake)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
+# The schema compiler runs on the machine that builds, so a build for another system takes the one
+# that a build for this system (in CAPNP_TOOLS_DIR) made.
+if(CMAKE_CROSSCOMPILING)
+  set(CAPNP_TOOLS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/build/_deps/capnproto-build/src/capnp
+      CACHE PATH "Directory of the capnp and capnpc-c++ programs to run")
+  set(CAPNP_TOOL ${CAPNP_TOOLS_DIR}/capnp)
+  set(CAPNPC_CXX ${CAPNP_TOOLS_DIR}/capnpc-c++)
+else()
+  set(CAPNP_TOOL $<TARGET_FILE:capnp_tool>)
+  set(CAPNPC_CXX $<TARGET_FILE:capnpc_cpp>)
+endif()
+
 set(GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
 set(REAPER_SCHEMA ${CMAKE_CURRENT_SOURCE_DIR}/schema/reaper.capnp)
 set(BRIDGE_SCHEMA ${CMAKE_CURRENT_SOURCE_DIR}/schema/bridge.capnp)
@@ -16,9 +28,9 @@ add_custom_command(
   OUTPUT ${GENERATED_DIR}/reaper.capnp.h ${GENERATED_DIR}/reaper.capnp.c++
          ${GENERATED_DIR}/bridge.capnp.h ${GENERATED_DIR}/bridge.capnp.c++
   COMMAND ${CMAKE_COMMAND} -E make_directory ${GENERATED_DIR}
-  COMMAND capnp_tool compile -I${CAPNP_SCHEMA_INCLUDE_DIR} --src-prefix=${CMAKE_CURRENT_SOURCE_DIR}/schema
-          -o$<TARGET_FILE:capnpc_cpp>:${GENERATED_DIR} ${REAPER_SCHEMA} ${BRIDGE_SCHEMA}
-  DEPENDS ${REAPER_SCHEMA} ${BRIDGE_SCHEMA} capnp_tool capnpc_cpp
+  COMMAND ${CAPNP_TOOL} compile -I${CAPNP_SCHEMA_INCLUDE_DIR} --src-prefix=${CMAKE_CURRENT_SOURCE_DIR}/schema
+          -o${CAPNPC_CXX}:${GENERATED_DIR} ${REAPER_SCHEMA} ${BRIDGE_SCHEMA}
+  DEPENDS ${REAPER_SCHEMA} ${BRIDGE_SCHEMA} ${CAPNP_TOOL} ${CAPNPC_CXX}
 )
 
 set(REAPER_API_HEADER ${REAPER_SDK_INCLUDE_DIR}/reaper_plugin_functions.h)

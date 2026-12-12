@@ -51,12 +51,20 @@ Requirements: CMake, Ninja, a C++20 compiler, REAPER, Xvfb, xdotool and mise.
 | Task | Command |
 |---|---|
 | Build the plug-in | `mise run build` |
+| Build the plug-in for Windows | `mise run build:windows` |
 | Start REAPER headless with the plug-in | `mise run reaper:start` |
 | Quit the headless REAPER | `mise run reaper:stop` |
 | Regenerate the schema after updating the REAPER SDK | `mise run generate` |
 | Set up `.dev/venv` with the Python library | `mise run python:setup` |
 | Run the Python library's tests against a headless REAPER | `mise run test` |
 | Format the C++ sources (LLVM style, 4-space indents) | `mise run format` |
+
+The Windows build makes `build/windows/reaper_reabridge.dll`. It needs, under `.dev/`:
+
+- `llvm/`: LLVM for Linux, from its [releases](https://github.com/llvm/llvm-project/releases)
+- `xwin/sdk/`: the headers and libraries of MSVC and the Windows SDK, from
+  `xwin splat --output .dev/xwin/sdk` ([xwin](https://github.com/Jake-Shadle/xwin)), which asks you to
+  accept Microsoft's license
 
 The headless REAPER runs on the virtual display `:99` (override with `REABRIDGE_DISPLAY`).
 Its resource directory, home directory and logs live under `.dev/`, so nothing is written

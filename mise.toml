@@ -2,6 +2,14 @@
 description = "Build the REAPER extension plug-in"
 run = ["cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug", "cmake --build build"]
 
+[tasks."build:windows"]
+description = "Build the plug-in for REAPER for Windows, on Linux"
+depends = ["build"]
+run = [
+  "cmake -S . -B build/windows -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=cmake/windows-toolchain.cmake",
+  "cmake --build build/windows",
+]
+
 [tasks."reaper:start"]
 description = "Start REAPER headless with the built plug-in"
 depends = ["build"]
