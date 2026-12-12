@@ -20,6 +20,7 @@ add_custom_command(
 
 add_library(reaper_reabridge SHARED
   src/plugin.cpp
+  src/main_thread.cpp
   src/rpc_server.cpp
   ${GENERATED_DIR}/reaper.capnp.c++
 )
@@ -27,6 +28,8 @@ add_library(reaper_reabridge SHARED
 set_target_properties(reaper_reabridge PROPERTIES PREFIX "")
 target_include_directories(reaper_reabridge PRIVATE ${REAPER_SDK_INCLUDE_DIR} ${WDL_INCLUDE_DIR} ${GENERATED_DIR})
 target_link_libraries(reaper_reabridge PRIVATE CapnProto::capnp-rpc)
+# windows.h and SWELL otherwise define min and max as macros, which break the C++ standard library.
+target_compile_definitions(reaper_reabridge PRIVATE NOMINMAX)
 
 if(NOT WIN32)
   # On Linux and macOS the SWELL functions are provided by REAPER and resolved at load time.

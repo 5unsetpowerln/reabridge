@@ -2,4 +2,5 @@
 
 interface Reaper {
   ping @0 (message :Text) -> (message :Text);
+  getAppVersion @1 () -> (version :Text);
 }
