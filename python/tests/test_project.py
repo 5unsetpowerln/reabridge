@@ -493,6 +493,40 @@ def test_works_on_the_project_of_a_path_whatever_is_in_front(tmp_path, at_reaper
     asyncio.run(main())
 
 
+def test_notes_keep_their_places_when_a_project_of_another_tempo_is_in_front(tmp_path, at_reaper):
+    async def main():
+        async with connect(at_reaper(tmp_path / "back.rpp"), create=True) as back:
+            async with back.edit("add") as edit:
+                edit.set_tempo(Tempo(195))
+                track = edit.add_track("melody")
+                edit.add_midi_item(track, start=96, length=8, notes=[Note(0, 0.5, 36), Note(2, 1, 38)])
+            # The tempo changes within the item too.
+            (change,) = await back._read(lambda r, project: [r.TimeMap2_QNToTime(project, 98.0)])
+            await back._raw.SetTempoTimeSigMarker(None, -1, change, -1, -1, 70.0, 0, 0, False)
+            (item,) = await track.items()
+            before = await item.notes()
+            assert [(n.start, n.length) for n in before] == [(0, 0.5), (2, 1)]
+            async with connect(at_reaper(tmp_path / "front.rpp"), create=True) as front:
+                async with front.edit("tempo") as edit:
+                    edit.set_tempo(Tempo(120))
+                assert await item.notes() == before
+                async with back.edit("add notes") as edit:
+                    edit.change_notes(item, lambda notes: [*notes, Note(4, 1, 40)])
+                    edit.add_midi_item(track, start=110, length=4, notes=[Note(1, 2, 50)])
+                behind = [await i.notes() for i in await track.items()]
+                assert [[(n.start, n.length) for n in notes] for notes in behind] == [
+                    [(0, 0.5), (2, 1), (4, 1)],
+                    [(1, 2)],
+                ]
+                await front.save()
+                await close_tab(front)
+            assert [await i.notes() for i in await track.items()] == behind
+            await back.save()
+            await close_tab(back)
+
+    asyncio.run(main())
+
+
 def test_never_touches_the_file_that_replaced_the_project(tmp_path, at_reaper):
     async def main():
         async with connect(at_reaper(tmp_path / "other.rpp"), create=True) as other:

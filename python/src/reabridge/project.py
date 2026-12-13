@@ -422,21 +422,25 @@ async def read_notes(item: MidiItem) -> ItemNotes:
             raise Error("the item no longer holds notes")
         position = await project._raw.GetMediaItemInfo_Value(handle, "D_POSITION")
         (start,) = await project._read(lambda r, project: [r.TimeMap2_timeToQN(project, position)])
+        (second,) = await project._read(lambda r, project: [r.TimeMap2_QNToTime(project, start + 1)])
         _, count, _, _ = await project._raw.MIDI_CountEvts(take)
 
-        def record(r: raw.Reaper, _: raw.Call) -> list[raw.Call]:
+        def record(r: raw.Reaper, project: raw.Call) -> list[raw.Call]:
             return [
                 r.GetMediaItemInfo_Value(handle, "D_POSITION"),
+                r.TimeMap2_QNToTime(project, start + 1),
                 r.MIDI_CountEvts(take),
                 r.MIDI_GetHash(take, True),
-                r.MIDI_GetPPQPosFromProjQN(take, start),
-                r.MIDI_GetPPQPosFromProjQN(take, start + 1),
+                # Through seconds, since MIDI_GetPPQPosFromProjQN takes the tempo of the project in front.
+                r.MIDI_GetPPQPosFromProjTime(take, position),
+                r.MIDI_GetPPQPosFromProjTime(take, second),
                 *(r.MIDI_GetNote(take, i) for i in range(count)),
             ]
 
-        same_position, (_, same_count, _, _), (_, hash_), origin, next_, *notes = await project._read(record)
-        if same_position != position or same_count != count:
+        same_position, same_second, (_, same_count, _, _), (_, hash_), origin, next_, *notes = await project._read(record)
+        if same_position != position or same_second != second or same_count != count:
             raise _Changed
+        origin, next_ = round(origin, 6), round(next_, 6)  # seconds do not hold a quarter note exactly
         ticks = next_ - origin
         return ItemNotes(
             take,
