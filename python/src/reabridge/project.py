@@ -305,21 +305,27 @@ class Project:
     async def _step(self, record: Record) -> str | None:
         name, done = await self._read(record)
         if done:
-            await self._process_sound()
+            # Effects that take a state only when they process sound take what they were given.
+            async with self._processing_sound() as opened:
+                if opened:
+                    await asyncio.sleep(SOUND)
         return name if done else None
 
-    async def _process_sound(self) -> None:
-        """Lets effects that take a state only when they process sound take what they were given.
+    @contextlib.asynccontextmanager
+    async def _processing_sound(self) -> AsyncIterator[bool]:
+        """Lets effects process sound in the block, which is told whether they did not before.
 
-        REAPER closes the audio device while it is in the background, if so set, and then they
-        would go on giving the state from before. Without a device there is nothing to do.
+        REAPER closes the audio device while it is in the background, if so set. Without a device
+        there is nothing to do.
         """
-        if await self._raw.Audio_IsRunning():
-            return
-        await self._raw.Audio_Init()
-        if await self._raw.Audio_IsRunning():
-            await asyncio.sleep(SOUND)
-            if not await self._raw.GetPlayState():
+        opened = False
+        if not await self._raw.Audio_IsRunning():
+            await self._raw.Audio_Init()
+            opened = await self._raw.Audio_IsRunning()
+        try:
+            yield opened
+        finally:
+            if opened and not await self._raw.GetPlayState():
                 await self._raw.Audio_Quit()
 
     async def render(self, path: str | os.PathLike[str]) -> None:

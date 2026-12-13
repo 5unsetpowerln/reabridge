@@ -31,7 +31,8 @@ from .values import (
 NoteChange = Callable[[list[Note]], Iterable[Note]]
 StateChange = Callable[[EffectState], EffectState]
 
-PATIENCE = 0.5  # seconds an effect that processes sound has to take a state
+PATIENCE = 0.5  # seconds an effect that processes sound has to take a state or a parameter
+SETTLED = 0.3  # seconds after which a state that did not change again is complete
 
 
 class Edit:
@@ -65,7 +66,13 @@ class Edit:
     async def __aexit__(self, exception_type: Any, *_: Any) -> None:
         self._state = "done"
         if exception_type is None and (self._changes or self._removals):
-            await self._commit()
+            # Stopping halfway would leave the undo history of REAPER open, so a canceled edit is completed first.
+            commit = asyncio.ensure_future(self._commit())
+            try:
+                await asyncio.shield(commit)
+            except asyncio.CancelledError:
+                await asyncio.wait([commit])
+                raise
 
     # Tracks
 
@@ -214,7 +221,11 @@ class Edit:
         return effect
 
     def set_parameter(self, effect: Effect, name: str, value: float) -> None:
-        """Sets a parameter, by a name Effect.parameters() gives, to a value from 0 to 1."""
+        """Sets a parameter, by a name Effect.parameters() gives, to a value from 0 to 1.
+
+        Setting several in one edit takes no longer than one: the edit waits about half a second
+        until the effects have taken them.
+        """
         self._check(effect, Effect)
         if effect._guid is None:
             raise ValueError("an effect's parameters are known only once it is there: set them in another edit")
@@ -224,12 +235,7 @@ class Edit:
         self._check_not_both(effect)
 
         async def change(r: _Recorder) -> None:
-            names = [parameter.name for parameter in await effect.parameters()]
-            if names.count(name) != 1:
-                problem = "no parameter" if name not in names else "more than one parameter"
-                raise ValueError(f"the effect has {problem} named {name!r}; it has {names}")
-            index = await r.effect_index(effect)
-            r.require.TrackFX_SetParamNormalized(r.handle(effect.track), index, names.index(name), value)
+            await r.set_parameter(effect, name, value)
 
         self._changes.append(change)
 
@@ -320,18 +326,19 @@ class Edit:
     async def _commit(self) -> None:
         for attempt in range(ATTEMPTS):
             recorder = _Recorder(self._project, *await self._project._batch())
-            recorder.begin(self._name)
+            recorder.begin(self._name, block_later=bool(self._parameters_set))
             try:
                 for change in self._changes:
                     await change(recorder)
                 await recorder.write_notes()
                 try:
+                    await recorder.write_parameters()
                     await recorder.write_states()
                     for removal in self._removals:
                         await removal(recorder)
                     await recorder.run()
                 except BaseException:
-                    await recorder.restore_states()
+                    await recorder.restore_effects()
                     raise
             except _Conflict:
                 await asyncio.sleep(0.01 * attempt)
@@ -355,6 +362,13 @@ class _NewState:
     state: EffectState
 
 
+@dataclass
+class _NewParameters:
+    effect: Effect
+    values: dict[int, float]  # by their index
+    changed: bool = False
+
+
 class _Recorder:
     """Turns an edit into one batch of calls.
 
@@ -376,27 +390,34 @@ class _Recorder:
         self._tracks: list[Track] | None = None
         self._effects: list[tuple[Track, list[Effect]]] = []
         self._notes: list[tuple[MidiItem, ItemNotes, list[Note]]] = []
+        self._parameters: list[_NewParameters] = []
+        self._block_open = False  # by write_parameters, and not closed by the batch yet
         self._states: list[_NewState] = []
         self._written: list[_NewState] = []
         self._explanations: list[tuple[raw.Call, Exception]] = []
 
-    def begin(self, name: str) -> None:
-        handle = self._project_handle
+    def begin(self, name: str, block_later: bool) -> None:
+        """Begins the block of the undo history, unless write_parameters is to do that."""
         self._name = name
-        self.attempt.Undo_BeginBlock2(handle)
+        if not block_later:
+            self.attempt.Undo_BeginBlock2(self._project_handle)
         self._batch.cleanup.TrackList_AdjustWindows(False)
         self._batch.cleanup.UpdateArrange()
+        self._take_back(self._batch.recovery, self._project_handle)
+
+    def _take_back(self, reaper: raw.Reaper, handle: raw.Call) -> None:
         # A block that changed nothing is no step of the history, and undoing would take back what
         # the user did before. The track makes sure that there is a step.
-        self._batch.recovery.InsertTrackInProject(handle, 0, 0)
-        self._batch.recovery.Undo_EndBlock2(handle, name, -1)
-        self._batch.recovery.Undo_DoUndo2(handle)
+        reaper.InsertTrackInProject(handle, 0, 0)
+        reaper.Undo_EndBlock2(handle, self._name, -1)
+        reaper.Undo_DoUndo2(handle)
 
     async def run(self) -> None:
         self.attempt.Undo_EndBlock2(self._project_handle, self._name, -1)
         try:
             await self._batch.run()
         except capnp.KjException as e:
+            self._block_open = self._block_open and is_outdated(e)  # or its recovery has closed it
             for call, explanation in self._explanations:
                 try:
                     await call
@@ -406,6 +427,7 @@ class _Recorder:
             if is_outdated(e):
                 raise _Conflict from None
             raise
+        self._block_open = False
         for what, handle, guid in self._created:
             if handle is not None:
                 what._handle = await handle
@@ -478,6 +500,60 @@ class _Recorder:
         self.require.TrackFX_Delete(self.handle(effect.track), index)
         (await self._chain(effect.track)).pop(index)
 
+    async def set_parameter(self, effect: Effect, name: str, value: float) -> None:
+        parameters = await effect.parameters()
+        names = [parameter.name for parameter in parameters]
+        if names.count(name) != 1:
+            problem = "no parameter" if name not in names else "more than one parameter"
+            raise ValueError(f"the effect has {problem} named {name!r}; it has {names}")
+        await self.effect_index(effect)
+        new = next((known for known in self._parameters if known.effect == effect), None)
+        if new is None:
+            new = _NewParameters(effect, {})
+            self._parameters.append(new)
+        index = names.index(name)
+        new.values[index] = value
+        new.changed = any(parameters[i].value != v for i, v in new.values.items())
+
+    async def write_parameters(self) -> None:
+        """Begins the block of the undo history and sets the parameters, before the batch runs.
+
+        Many effects take them only when they next process sound, and some a little later still.
+        REAPER would then keep the state from before as what this step of the undo history led to:
+        undoing would go back too far, and redoing would not bring the new values back. So this
+        waits until the states of the effects have changed. The block stays open meanwhile, since
+        REAPER makes a step of its own when a parameter changes outside of one.
+        """
+        if not self._parameters:
+            return
+        async with self._project._processing_sound():
+            batch, handle = await self._project._batch()
+            batch.attempt.Undo_BeginBlock2(handle)
+            self._take_back(batch.recovery, handle)
+            waits = []
+            for new in self._parameters:
+                with contextlib.suppress(Error):  # it may give no state
+                    _, text = await new.effect._read_state()
+                    if new.changed:
+                        waits.append((new.effect, text))
+                track, index = await self._find_for(batch, new.effect)
+                for parameter, value in new.values.items():
+                    batch.require.TrackFX_SetParamNormalized(track, index, parameter, value)
+            await self._run_now(batch)
+            self._block_open = True
+            await asyncio.gather(*(self._settle(*wait) for wait in waits))
+
+    async def _settle(self, effect: Effect, before: str) -> None:
+        """Waits until the state has changed and stays so. It may not hold what was set, such as REAPER's own "Wet"."""
+        loop = asyncio.get_running_loop()
+        start = changed = loop.time()
+        text = before
+        while loop.time() < (start + PATIENCE if text == before else min(changed + SETTLED, start + 4 * PATIENCE)):
+            await asyncio.sleep(0.01)
+            _, now = await effect._read_state()
+            if now != text:
+                text, changed = now, loop.time()
+
     async def change_state(self, effect: Effect, change: StateChange, depends: bool) -> None:
         new = next((known for known in self._states if known.effect == effect), None)
         if new is None:
@@ -517,26 +593,43 @@ class _Recorder:
                 self.attempt.TrackFX_SetOffline(track, index, False)
                 self.require.TrackFX_SetNamedConfigParm(track, index, key, text)
 
-    async def restore_states(self) -> None:
-        """Takes back what write_states did outside the batch."""
+    async def restore_effects(self) -> None:
+        """Takes back what write_parameters and write_states did outside the batch."""
+        if self._block_open:
+            with contextlib.suppress(capnp.KjException, Error):
+                batch, handle = await self._project._batch()
+                self._take_back(batch.attempt, handle)
+                await batch.run()
         for new in self._written:
             with contextlib.suppress(capnp.KjException, Error, _Conflict):  # the first problem is the one to tell
                 await self._write_state(new, new.text, None)
 
     async def _write_state(self, new: _NewState, text: str, expected: str | None) -> None:
-        track, index, key = new.effect.track._existing(), await self.effect_index(new.effect), _state_key(new.state)
         batch, _ = await self._project._batch()
-        (await batch.expect(new.effect._guid)).TrackFX_GetFXGUID(track, index)
+        track, index = await self._find_for(batch, new.effect)
+        key = _state_key(new.state)
         if expected is not None:
             (await batch.expect(expected)).TrackFX_GetNamedConfigParm(track, index, key)
         batch.require.TrackFX_SetNamedConfigParm(track, index, key, text)
+        try:
+            await self._run_now(batch)
+        except capnp.KjException as e:
+            if "REAPER reported a failure" in str(e):
+                raise Error(f"{new.state.effect!r} refused the state") from None
+            raise
+
+    async def _find_for(self, batch: raw.Batch, effect: Effect) -> tuple[raw.Handle, int]:
+        """The track and index of an effect, for another batch than the one of the edit, which fails if it has moved."""
+        track, index = effect.track._existing(), await self.effect_index(effect)
+        (await batch.expect(effect._guid)).TrackFX_GetFXGUID(track, index)
+        return track, index
+
+    async def _run_now(self, batch: raw.Batch) -> None:
         try:
             await batch.run()
         except capnp.KjException as e:
             if is_outdated(e):
                 raise _Conflict from None
-            if "REAPER reported a failure" in str(e):
-                raise Error(f"{new.state.effect!r} refused the state") from None
             raise
 
     async def _is_taken(self, new: _NewState) -> bool:

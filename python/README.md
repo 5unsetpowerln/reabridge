@@ -61,6 +61,10 @@ moment, such as with the audio device closed, are loaded again, which closes the
 and `redo()` open a closed audio device for a moment for the same reason. Where REAPER has none, such
 an effect gives the state from before until the project is next played or rendered.
 
+Effects take parameters late too, so an edit with `edit.set_parameter()` waits about half a second for
+them, however many it sets: set those that belong together in one edit. Where REAPER has no audio device,
+undoing such an edit may not bring the old values back.
+
 `connect(path)` opens the project in a new tab unless it is open already, and `connect()` takes the
 one in front. Several can be open at once. Paths are absolute, on the machine REAPER runs on.
 

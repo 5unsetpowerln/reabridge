@@ -272,6 +272,47 @@ def test_a_state_changed_meanwhile_is_read_again(monkeypatch):
     run(test)
 
 
+def test_parameters_taken_late_are_in_the_undo_history(monkeypatch):
+    async def test(project):
+        async with project.edit("add") as edit:
+            effect = edit.add_effect(edit.add_track("eq"), "ReaEQ")
+        name = (await effect.parameters())[1].name
+        original, seen = Effect._read_state, []
+
+        async def read_late(self):
+            """As if the effect took the parameter only after a while, like many VST3 ones."""
+            answer = await original(self)
+            seen.append((answer, await project._raw.Undo_CanUndo2(None)))
+            return seen[0][0] if len(seen) < 5 else answer
+
+        monkeypatch.setattr(Effect, "_read_state", read_late)
+        async with project.edit("turn") as edit:
+            edit.set_parameter(effect, name, 0.25)
+        assert len(seen) > 5 and {step for _, step in seen} == {"add"}  # the step ended after it was taken
+        monkeypatch.undo()
+        turned = await effect.state()
+        assert await project.undo() == "turn"
+        assert (await effect.state(), turned) == (seen[0][0][0], seen[-1][0][0])
+        assert await project.redo() == "turn" and await effect.state() == turned
+
+    run(test)
+
+
+def test_effects_without_a_state_take_parameters():
+    async def test(project):
+        async with project.edit("add") as edit:
+            synth = edit.add_effect(edit.add_track("synth"), "ReaSynth")
+        name, before = (await synth.parameters())[0].name, (await synth.parameters())[0].value
+        async with project.edit("turn") as edit:
+            edit.set_parameter(synth, name, 0.9)
+            edit.set_parameter(synth, name, 0.25)
+        assert (await synth.parameters())[0].value == pytest.approx(0.25)
+        assert await project.undo() == "turn"
+        assert (await synth.parameters())[0].value == pytest.approx(before)
+
+    run(test)
+
+
 def test_a_failed_edit_keeps_the_steps_before_it():
     async def test(project):
         async with project.edit("add") as edit:
@@ -301,8 +342,59 @@ def test_a_failed_edit_gives_effects_their_state_back():
                 edit.set_state(second, turned)
                 edit.change_state(first, lambda _: default)
                 edit.add_effect(track, "No Such Effect")
+        with pytest.raises(Error, match="no effect named"):
+            async with project.edit("fails") as edit:
+                edit.set_parameter(first, (await first.parameters())[1].name, 0.75)
+                edit.add_effect(track, "No Such Effect")
         assert await first.state() == turned and await second.state() == default
-        assert await project.undo() == "turn"
+        assert await project.undo() == "turn" and await first.state() == default
+
+    run(test)
+
+
+def test_an_edit_that_fails_after_setting_a_parameter_closes_its_step():
+    async def test(project):
+        async with project.edit("add") as edit:
+            track = edit.add_track("eq")
+            first, second = edit.add_effect(track, "ReaEQ"), edit.add_effect(track, "ReaEQ")
+        default, name = await first.state(), (await first.parameters())[1].name
+        with pytest.raises(ValueError, match="too large"):  # found after the parameter is set
+            async with project.edit("fails") as edit:
+                edit.set_parameter(first, name, 0.75)
+                edit.set_state(second, EffectState(default.effect, bytes(4 * 1024 * 1024)))
+        assert await first.state() == default
+        assert await project._raw.Undo_CanUndo2(None) == "add"
+        async with project.edit("turn") as edit:
+            edit.set_parameter(first, name, 0.25)
+        async with project.edit("name") as edit:
+            edit.set_track(track, name="changed")
+        assert await project.undo() == "name"
+        turned = await first.state()
+        async with project.edit("both") as edit:
+            edit.set_parameter(first, name, 0.5)
+            edit.set_state(second, turned)
+        assert await second.state() == turned != await first.state()
+        assert await project.undo() == "both" and await first.state() == turned and await second.state() == default
+        assert await project.undo() == "turn" and await first.state() == default
+
+    run(test)
+
+
+def test_a_canceled_edit_is_completed():
+    async def test(project):
+        async with project.edit("add") as edit:
+            track = edit.add_track("eq")
+            effect = edit.add_effect(track, "ReaEQ")
+        name, default = (await effect.parameters())[1].name, await effect.state()
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.1):  # while the edit waits for the effect
+                async with project.edit("turn") as edit:
+                    edit.set_parameter(effect, name, 0.25)
+        async with project.edit("name") as edit:
+            edit.set_track(track, name="changed")
+        assert await project.undo() == "name" and await names(project) == ["eq"]
+        assert await effect.state() != default
+        assert await project.undo() == "turn" and await effect.state() == default
 
     run(test)
 
