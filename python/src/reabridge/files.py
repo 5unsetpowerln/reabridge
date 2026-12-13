@@ -50,6 +50,10 @@ def split_path(path: str) -> tuple[str, str]:
     return _flavor(path).split(path)
 
 
+def join_path(path: str, *names: str) -> str:
+    return _flavor(path).join(path, *names)
+
+
 async def _is_directory(r: raw.Reaper, path: str) -> bool:
     """Looks at what REAPER lists, as file_exists is true for directories only on some systems."""
     for entries in (r.EnumerateFiles, r.EnumerateSubdirectories):

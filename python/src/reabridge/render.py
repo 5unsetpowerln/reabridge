@@ -1,17 +1,28 @@
-"""Rendering a project to a file."""
+"""Rendering a project to a file, in another REAPER.
+
+The REAPER in use could render only the project in front. Bringing another one there closes the
+windows of the effects the user has open, which can crash them, and the user has to wait meanwhile.
+So a copy of the project is rendered by a REAPER of its own, which ends when it is done.
+"""
 
 from __future__ import annotations
 
+import asyncio
+import itertools
 import os
 from typing import TYPE_CHECKING
 
-from .files import check_path, make_directory_of, split_path
-from .values import Error
+import capnp
+
+from .files import check_path, join_path, make_directory_of, split_path
+from .values import Error, is_outdated
 
 if TYPE_CHECKING:
     from .project import Project
 
-_RENDER_WITH_LAST_SETTINGS = 42230  # "... auto-close render dialog"
+_A_COPY = 0  # the option of Main_SaveProjectEx
+_NO_WAIT_MINIMIZED = -2  # the timeout of ExecProcess
+_ANY_PORT = "127.0.0.1:0"
 _WAV_24_BIT = "ZXZhdxgAAQ=="
 _MASTER_MIX = {
     "RENDER_SETTINGS": 0.0,
@@ -46,19 +57,56 @@ async def render(project: Project, path: str | os.PathLike[str]) -> None:
     if length <= 0:
         raise Error("there is nothing to render: the project is empty")
 
-    batch, handle = await project._batch()
-    # The settings belong to the user, so they are put back afterwards.
-    for (key, value), (_, old) in zip(texts.items(), before):
-        batch.attempt.GetSetProjectInfo_String(handle, key, value, True)
-        batch.cleanup.GetSetProjectInfo_String(handle, key, old, True)
-    for (key, value), old in zip(_MASTER_MIX.items(), before[len(texts) :]):
-        batch.attempt.GetSetProjectInfo(handle, key, value, True)
-        batch.cleanup.GetSetProjectInfo(handle, key, old, True)
-    # REAPER renders the project in front, even when the command is given another one.
-    in_front = batch.check.EnumProjects(-1)
-    batch.attempt.SelectProjectInstance(handle)
-    batch.attempt.Main_OnCommand(_RENDER_WITH_LAST_SETTINGS, 0)
-    batch.cleanup.SelectProjectInstance(in_front)
-    await batch.run()
+    values = {**texts, **_MASTER_MIX}
+    olds = [*(old for _, old in before[: len(texts)]), *before[len(texts) :]]
+    copy = await _save_copy(project, {key: (value, old) for (key, value), old in zip(values.items(), olds)})
+    await r.ExecProcess(_command(await r.GetExePath(), await r.get_ini_file(), copy), _NO_WAIT_MINIMIZED)
+    while await r.file_exists(copy):  # it is deleted when the other REAPER has ended
+        await asyncio.sleep(0.05)
     if not await r.file_exists(path):
         raise Error(f"REAPER did not write {path}")
+
+
+async def _save_copy(project: Project, settings: dict[str, tuple[str | float, str | float]]) -> str:
+    """Saves the project with other render settings, given with the present ones, and returns where.
+
+    REAPER lists the copy among the recent projects of the user, so its name is the same each time,
+    unless another render is using that.
+    """
+    r = project._raw
+    for number in itertools.count(1):
+        directory = join_path(await r.GetResourcePath(), "reabridge", f"render-{number}")
+        copy = join_path(directory, "copy.rpp")
+        await make_directory_of(r, copy)
+        batch, handle = await project._batch()
+        batch.check.EnumerateFiles(directory, -1)  # read the disk again
+        (await batch.expect(None)).EnumerateFiles(directory, 0)
+        for key, (value, old) in settings.items():
+            for reaper, to_set in ((batch.attempt, value), (batch.cleanup, old)):
+                function = reaper.GetSetProjectInfo_String if isinstance(value, str) else reaper.GetSetProjectInfo
+                function(handle, key, to_set, True)
+        batch.attempt.Main_SaveProjectEx(handle, copy, _A_COPY)
+        try:
+            await batch.run()
+        except capnp.KjException as e:
+            if is_outdated(e):
+                continue
+            raise
+        if not await r.file_exists(copy):
+            raise Error(f"REAPER did not write {copy}")
+        return copy
+    raise AssertionError
+
+
+def _command(directory: str, ini: str, copy: str) -> str:
+    """Renders the copy and then deletes it.
+
+    The plug-in in the other REAPER gets a port of its own, as on Windows both could listen on one.
+    """
+    options = "-newinst -nosplash -noactivate -ignoreerrors"
+    if copy.startswith("/"):
+        # ExecProcess knows both quotation marks, but nothing that would escape one.
+        script = f'REABRIDGE_LISTEN={_ANY_PORT} "$0" {options} -cfgfile "$1" -renderproject "$2"; rm -f "$2"'
+        paths = (f"{directory}/reaper", ini, copy)
+        return " ".join([f"/bin/sh -c '{script}'", *(f"'{path}'" if '"' in path else f'"{path}"' for path in paths)])
+    return f'cmd.exe /d /s /c "set "REABRIDGE_LISTEN={_ANY_PORT}"&start "" /min /wait "{directory}\\reaper.exe" {options} -cfgfile "{ini}" -renderproject "{copy}" & del "{copy}""'

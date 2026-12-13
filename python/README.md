@@ -65,12 +65,18 @@ Effects take parameters late too, so an edit with `edit.set_parameter()` waits a
 them, however many it sets: set those that belong together in one edit. Where REAPER has no audio device,
 undoing such an edit may not bring the old values back.
 
+`project.render()` saves a copy in the folder `reabridge` of REAPER's resource directory, and starts another
+REAPER that renders the copy and ends. The one in use keeps its windows and goes on working. The other
+one loads the effects first, which takes some seconds with large instruments, and needs the memory for
+them again. On Windows it comes to the front; clicking another window does not disturb it. REAPER lists
+the copy among the recent projects.
+
 `connect(path)` opens the project in a new tab unless it is open already, and `connect()` takes the
 one in front. Several can be open at once. Paths are absolute, on the machine REAPER runs on.
 
 Limits: when REAPER shows an error, such as for a file that is not a project or cannot be written,
-the call waits until someone closes it. Rendering puts the project in front meanwhile. After a
-project was closed and opened again, read its tracks again. The parameters of an effect can be set only
+the call waits until someone closes it. After a project was closed and opened again, read its
+tracks again. The parameters of an effect can be set only
 in an edit after the one that adds it. When an edit fails after it has begun, undoing it also
 undoes changes that REAPER had not put into its undo history yet. An edit holds up REAPER's window
 while it runs, for several seconds with 10000 notes.

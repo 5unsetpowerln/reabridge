@@ -757,7 +757,9 @@ def test_renders_to_a_wav_file(tmp_path, at_reaper):
         async with project.edit("add a synth") as edit:
             edit.add_effect(track, "ReaSynth")
         before = await project._raw.GetSetProjectInfo_String(None, "RENDER_PATTERN", "", False)
+        last_step = await project._raw.Undo_CanUndo2(None)
         await project.render(at_reaper(path))
+        assert await project._raw.Undo_CanUndo2(None) == last_step
         assert await project._raw.GetSetProjectInfo_String(None, "RENDER_PATTERN", "", False) == before
         with wave.open(str(path)) as audio:
             assert audio.getnframes() / audio.getframerate() == pytest.approx(6 + 1, abs=0.1)  # 12 quarters, and the tail
@@ -766,5 +768,15 @@ def test_renders_to_a_wav_file(tmp_path, at_reaper):
             await project.render(at_reaper(path))
         with pytest.raises(ValueError):
             await project.render("relative.wav")
+
+        others = [tmp_path / "it's at 50% & more.wav", tmp_path / "third.wav"]
+        await asyncio.gather(*(project.render(at_reaper(other)) for other in others))  # each from its own copy
+        for other in others:
+            with wave.open(str(other)) as audio:
+                assert any(audio.readframes(audio.getnframes()))
+        for number in (1, 2):
+            copies = reabridge.files.join_path(await project._raw.GetResourcePath(), "reabridge", f"render-{number}")
+            await project._raw.EnumerateFiles(copies, -1)
+            assert await project._raw.EnumerateFiles(copies, 0) is None
 
     run(test)

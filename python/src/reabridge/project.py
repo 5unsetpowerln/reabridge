@@ -332,7 +332,9 @@ class Project:
         """Renders the whole project through the master track to a new 24-bit WAV file.
 
         path is an absolute path on the machine REAPER runs on, where no file exists yet.
-        When REAPER cannot write there it shows an error, and this waits until someone closes it.
+        Another REAPER is started to render a copy of the project as it is now, so the one in use
+        can be worked with meanwhile, and the project changed. When the other one cannot write
+        there it shows an error, and this waits until someone closes it.
         """
         from .render import render
 
