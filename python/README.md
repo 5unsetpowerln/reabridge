@@ -68,8 +68,9 @@ undoing such an edit may not bring the old values back.
 `project.render()` saves a copy in the folder `reabridge` of REAPER's resource directory, and starts another
 REAPER that renders the copy and ends. The one in use keeps its windows and goes on working. The other
 one loads the effects first, which takes some seconds with large instruments, and needs the memory for
-them again. On Windows it comes to the front; clicking another window does not disturb it. REAPER lists
-the copy among the recent projects.
+them again. On Windows its windows stay out of sight, on a desktop of their own; when one of them waits for
+an answer, the call fails after a minute and tells what it says. REAPER lists the copy among the recent
+projects.
 
 `connect(path)` opens the project in a new tab unless it is open already, and `connect()` takes the
 one in front. Several can be open at once. Paths are absolute, on the machine REAPER runs on.

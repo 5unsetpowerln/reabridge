@@ -334,7 +334,8 @@ class Project:
         path is an absolute path on the machine REAPER runs on, where no file exists yet.
         Another REAPER is started to render a copy of the project as it is now, so the one in use
         can be worked with meanwhile, and the project changed. When the other one cannot write
-        there it shows an error, and this waits until someone closes it.
+        there it shows an error, and this waits until someone closes it, or on Windows, where
+        the error is out of sight, raises it after a minute.
         """
         from .render import render
 

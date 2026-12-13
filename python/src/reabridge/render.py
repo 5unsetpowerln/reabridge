@@ -2,7 +2,8 @@
 
 The REAPER in use could render only the project in front. Bringing another one there closes the
 windows of the effects the user has open, which can crash them, and the user has to wait meanwhile.
-So a copy of the project is rendered by a REAPER of its own, which ends when it is done.
+So a copy of the project is rendered by a REAPER of its own, which ends when it is done. On Windows
+that one runs on another desktop, as it would come to the front and take what the user types.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import os
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import capnp
@@ -22,7 +24,6 @@ if TYPE_CHECKING:
 
 _A_COPY = 0  # the option of Main_SaveProjectEx
 _NO_WAIT_MINIMIZED = -2  # the timeout of ExecProcess
-_ANY_PORT = "127.0.0.1:0"
 _WAV_24_BIT = "ZXZhdxgAAQ=="
 _MASTER_MIX = {
     "RENDER_SETTINGS": 0.0,
@@ -60,9 +61,13 @@ async def render(project: Project, path: str | os.PathLike[str]) -> None:
     values = {**texts, **_MASTER_MIX}
     olds = [*(old for _, old in before[: len(texts)]), *before[len(texts) :]]
     copy = await _save_copy(project, {key: (value, old) for (key, value), old in zip(values.items(), olds)})
-    await r.ExecProcess(_command(await r.GetExePath(), await r.get_ini_file(), copy), _NO_WAIT_MINIMIZED)
-    while await r.file_exists(copy):  # it is deleted when the other REAPER has ended
+    problem = join_path(split_path(copy)[0], "problem.txt")
+    await r.ExecProcess(_command(await r.GetExePath(), await r.get_ini_file(), copy, path, problem), _NO_WAIT_MINIMIZED)
+    while await r.file_exists(copy):  # it is deleted when the other REAPER is done
         await asyncio.sleep(0.05)
+    if await r.file_exists(problem):
+        answer = await r.ExecProcess(f'cmd.exe /d /s /c "chcp 65001 >nul & type "{problem}" & del "{problem}""', 5000)
+        raise Error(f"the REAPER that renders did not write {path}: {(answer or '').partition(chr(10))[2].strip()}")
     if not await r.file_exists(path):
         raise Error(f"REAPER did not write {path}")
 
@@ -98,7 +103,7 @@ async def _save_copy(project: Project, settings: dict[str, tuple[str | float, st
     raise AssertionError
 
 
-def _command(directory: str, ini: str, copy: str) -> str:
+def _command(directory: str, ini: str, copy: str, output: str, problem: str) -> str:
     """Renders the copy and then deletes it.
 
     The plug-in in the other REAPER gets a port of its own, as on Windows both could listen on one.
@@ -106,7 +111,10 @@ def _command(directory: str, ini: str, copy: str) -> str:
     options = "-newinst -nosplash -noactivate -ignoreerrors"
     if copy.startswith("/"):
         # ExecProcess knows both quotation marks, but nothing that would escape one.
-        script = f'REABRIDGE_LISTEN={_ANY_PORT} "$0" {options} -cfgfile "$1" -renderproject "$2"; rm -f "$2"'
+        script = f'REABRIDGE_LISTEN=127.0.0.1:0 "$0" {options} -cfgfile "$1" -renderproject "$2"; rm -f "$2"'
         paths = (f"{directory}/reaper", ini, copy)
         return " ".join([f"/bin/sh -c '{script}'", *(f"'{path}'" if '"' in path else f'"{path}"' for path in paths)])
-    return f'cmd.exe /d /s /c "set "REABRIDGE_LISTEN={_ANY_PORT}"&start "" /min /wait "{directory}\\reaper.exe" {options} -cfgfile "{ini}" -renderproject "{copy}" & del "{copy}""'
+    script = Path(__file__).with_name("render_hidden.ps1").read_text(encoding="utf-8").replace('"', '\\"')
+    values = (f"{directory}\\reaper.exe", options, ini, copy, output, problem)
+    arguments = " ".join("'" + value.replace("'", "''") + "'" for value in values)
+    return f'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "& {{{script}}} {arguments}"'
