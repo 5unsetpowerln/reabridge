@@ -55,6 +55,13 @@ A folder is a track that others are in, so moving one into a track makes that a 
 `Track.folder()` tells the one a track is in. REAPER moves tracks only in the project in front, so
 elsewhere this raises `Error`; adding and removing tracks works in any.
 
+`Track.sends()` gives what a track sends to others as values, `Send(to, volume_db, from_channel, ...)`, and
+`edit.change_sends()` replaces them as `change_notes` does the notes. A send added there plays along with the
+track's own way to its folder or the master, which `edit.set_track(track, main_send=False)` closes. An
+instrument with several outputs needs as many channels on its track, `edit.set_track(track, channels=4)`,
+and then `Send(kick, from_channel=3)` takes its second pair. Sends that would lead sound back to where it
+came from are refused.
+
 `AudioItem.audio()` tells which file an item plays, from where in it, how fast and how loud, so a
 program can open the file itself. `project.master()` is the master track.
 

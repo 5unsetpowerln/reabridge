@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import bisect
 import contextlib
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
@@ -15,6 +16,7 @@ import capnp
 from . import files, raw
 from .layout import Layout, Place, place_of
 from .project import ATTEMPTS, CUSTOM_COLOR, MAX_STATE, STATE_KEYS, Effect, Item, ItemNotes, MasterTrack, MidiItem, Project, Track, read_notes
+from .sends import MAX_CHANNELS, Routing, Send, SendInReaper, read_routing
 from .values import (
     SILENCE,
     EffectState,
@@ -22,6 +24,7 @@ from .values import (
     Note,
     Tempo,
     check_color,
+    check_integer,
     check_length,
     check_number,
     check_text,
@@ -31,6 +34,7 @@ from .values import (
 )
 
 NoteChange = Callable[[list[Note]], Iterable[Note]]
+SendChange = Callable[[list[Send]], Iterable[Send]]
 StateChange = Callable[[EffectState], EffectState]
 
 PATIENCE = 0.5  # seconds an effect that processes sound has to take a state or a parameter
@@ -137,10 +141,13 @@ class Edit:
         soloed: bool | None = None,
         color: str | None = None,
         polarity_inverted: bool | None = None,
+        channels: int | None = None,
+        main_send: bool | None = None,
     ) -> None:
         """Changes what is given of a track.
 
         volume_db goes up to 12, and -inf is silence. color is like "#ff8000", or "default".
+        channels is an even number. Without main_send, the track is heard only through its sends.
         """
         self._check(track, Track)
         values: dict[str, float] = {}
@@ -156,6 +163,12 @@ class Edit:
             values["I_SOLO"] = 2.0 if soloed else 0.0  # 2 is solo in place, what REAPER's button does
         if polarity_inverted is not None:
             values["B_PHASE"] = float(bool(polarity_inverted))
+        if channels is not None:
+            if check_integer("channels", channels, 2, MAX_CHANNELS) % 2:
+                raise ValueError(f"channels must be an even number, not {channels}")
+            values["I_NCHAN"] = float(channels)
+        if main_send is not None:
+            values["B_MAINSEND"] = float(bool(main_send))
         rgb = None if color is None else check_color(color)
 
         async def change(r: _Recorder) -> None:
@@ -163,11 +176,36 @@ class Edit:
                 r.require.GetSetMediaTrackInfo_String(r.handle(track), "P_NAME", name, True)
             for key, value in values.items():
                 r.require.SetMediaTrackInfo_Value(r.handle(track), key, value)
+            if channels is not None:
+                r.channels[track] = channels
+            if main_send is not None:
+                r.main_sends[track] = main_send
             if color is not None:
                 native = CUSTOM_COLOR | await self._project._raw.ColorToNative(*rgb) if rgb else 0
                 r.require.SetMediaTrackInfo_Value(r.handle(track), "I_CUSTOMCOLOR", float(native))
 
         self._changes.append(change)
+
+    def change_sends(self, track: Track, change: SendChange) -> None:
+        """Replaces what a track sends to others by what change returns when given the present sends.
+
+        As with change_notes, change may be called more than once and must depend on its argument
+        only. A Send changed with dataclasses.replace keeps what it does not tell, such as its
+        automation, unless it goes to another track.
+
+            edit.change_sends(drums, lambda sends: [*sends, Send(reverb, volume_db=-12)])
+            edit.change_sends(drums, lambda sends: [replace(s, muted=True) for s in sends])
+
+        The track needs the channels that are taken, which set_track gives it. The one sent to
+        gets more when it has too few. Sends that would lead sound back to where it came from are
+        refused.
+        """
+        self._check(track, Track)
+
+        async def apply(r: _Recorder) -> None:
+            await r.change_sends(track, change)
+
+        self._changes.append(apply)
 
     # Items
 
@@ -379,6 +417,7 @@ class Edit:
                 for change in self._changes:
                     await change(recorder)
                 await recorder.write_notes()
+                await recorder.write_sends()
                 try:
                     await recorder.write_parameters()
                     await recorder.write_states()
@@ -440,6 +479,10 @@ class _Recorder:
         self._folders_changed = False
         self._selected_before: list[tuple[Track, float]] = []
         self._selected: list[tuple[Track, float]] | None = None  # the same, once tracks are moved
+        self.channels: dict[Track, int] = {}  # of tracks, as this edit sets them
+        self.main_sends: dict[Track, bool] = {}
+        self._routing: list[Routing] | None = None
+        self._sends: dict[Track, list[Send]] = {}  # of the tracks whose sends this edit changes
         self._effects: list[tuple[Track, list[Effect]]] = []
         self._notes: list[tuple[MidiItem, ItemNotes, list[Note]]] = []
         self._parameters: list[_NewParameters] = []
@@ -579,6 +622,104 @@ class _Recorder:
             for track, depth in zip(self._layout.tracks, self._layout.depths()):
                 self.require.SetMediaTrackInfo_Value(self.handle(track), "I_FOLDERDEPTH", float(depth))
             self._folders_changed = False
+
+    # Sends
+
+    async def _routing_of(self, track: Track) -> Routing:
+        if self._routing is None:
+            self._routing = await read_routing(self._project)
+        for routing in self._routing:
+            if routing.track == track:
+                return routing
+        if track._handle is not None:
+            raise Error("the track no longer exists")
+        return Routing(track, True, [], [])
+
+    async def change_sends(self, track: Track, change: SendChange) -> None:
+        if track not in self._sends:
+            routing = await self._routing_of(track)
+            for index, name in routing.names:
+                (await self._batch.expect(name)).GetTrackSendName(self.handle(track), index)
+            self._sends[track] = [each.send for each in routing.sends]
+        changed = list(change(list(self._sends[track])))
+        for send in changed:
+            if not isinstance(send, Send):
+                raise TypeError(f"change must return Sends, not {send!r}")
+            if not isinstance(send.to, Track):
+                raise TypeError(f"a track cannot send to {send.to!r}")
+            if send.to._project is not self._project:
+                raise ValueError(f"{send.to!r} belongs to another project")
+        self._sends[track] = changed
+
+    async def write_sends(self) -> None:
+        """Changes, removes and adds sends, after the tracks have got their places.
+
+        REAPER numbers the sends of a track by the places of the tracks they go to.
+        """
+        for track, sends in self._sends.items():
+            layout = await self._tracks()
+            handle = self.handle(track)
+            before = sorted((await self._routing_of(track)).sends, key=lambda each: layout.index(each.send.to))
+            kept: dict[int, Send] = {}  # by the index of the send before
+            added = []
+            for send in sends:
+                old = next((each.send for each in before if each.send._index == send._index), None)
+                if old is not None and old.to == send.to and old._index not in kept:
+                    kept[old._index] = send
+                else:
+                    added.append(send)
+            for i in reversed(range(len(before))):
+                if before[i].send._index not in kept:
+                    self.require.RemoveTrackSend(handle, 0, i)
+            remaining: list[SendInReaper] = [each for each in before if each.send._index in kept]
+            for i, each in enumerate(remaining):
+                send = kept[each.send._index]
+                if (send.last_from, send.last_to) != (each.send.last_from, each.send.last_to):
+                    await self._make_room(track, send)
+                for key, value in each.changes_to(send).items():
+                    self.require.SetTrackSendInfo_Value(handle, 0, i, key, value)
+            places = [layout.index(each.send.to) for each in remaining]
+            for send in added:
+                await self._check_no_loop(track, send.to)
+                await self._make_room(track, send)
+                place = layout.index(send.to)
+                i = bisect.bisect_right(places, place)
+                places.insert(i, place)
+                self.require.CreateTrackSend(handle, self.handle(send.to))
+                for key, value in send.encode().items():
+                    self.require.SetTrackSendInfo_Value(handle, 0, i, key, value)
+
+    async def _channel_count(self, track: Track) -> int:
+        if track not in self.channels:
+            count = 2.0
+            if track._handle is not None:
+                (count,) = await self._project._read(lambda r, _: [r.GetMediaTrackInfo_Value(track._handle, "I_NCHAN")])
+            self.channels[track] = int(count)
+        return self.channels[track]
+
+    async def _make_room(self, track: Track, send: Send) -> None:
+        count = await self._channel_count(track)
+        if send.last_from > count:
+            raise ValueError(f"{send} takes channel {send.last_from}, but the track has {count}: give it more with set_track")
+        if send.last_to > await self._channel_count(send.to):
+            self.channels[send.to] = send.last_to + send.last_to % 2
+            self.require.SetMediaTrackInfo_Value(self.handle(send.to), "I_NCHAN", float(self.channels[send.to]))
+
+    async def _check_no_loop(self, track: Track, to: Track) -> None:
+        layout = await self._tracks()
+        reached, waiting = [], [to]
+        while waiting:
+            passed = waiting.pop()
+            if passed == track:
+                raise ValueError(f"sending from {track!r} to {to!r} would lead its sound back to it")
+            if passed in reached:
+                continue
+            reached.append(passed)
+            routing = await self._routing_of(passed)
+            waiting += [send.to for send in self._sends.get(passed, [each.send for each in routing.sends])]
+            folder = layout.folder(passed)
+            if folder is not None and self.main_sends.get(passed, routing.main_send):
+                waiting.append(folder)
 
     # Effects
 

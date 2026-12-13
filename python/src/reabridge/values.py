@@ -118,6 +118,8 @@ class TrackState:
     soloed: bool
     color: str  # such as "#ff8000", or "default"
     polarity_inverted: bool
+    channels: int
+    main_send: bool  # whether its sound goes to the folder it is in, or to the master track outside of one
 
 
 @dataclass(frozen=True)

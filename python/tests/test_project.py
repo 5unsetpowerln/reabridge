@@ -9,7 +9,7 @@ from dataclasses import replace
 import pytest
 
 import reabridge
-from reabridge import Audio, AudioItem, Effect, EffectState, Error, MidiItem, Note, Tempo
+from reabridge import Audio, AudioItem, Effect, EffectState, Error, MidiItem, Note, Send, Tempo
 
 HOST = os.environ.get("REABRIDGE_HOST", reabridge.raw.client.DEFAULT_HOST)
 PORT = int(os.environ.get("REABRIDGE_PORT", reabridge.raw.client.DEFAULT_PORT))
@@ -103,6 +103,11 @@ def test_changes_a_track():
         assert (state.name, state.soloed, state.muted) == ("lead", True, False)
         assert (state.volume_db, state.pan) == (pytest.approx(-6), pytest.approx(-0.5))
         assert (state.color, state.polarity_inverted) == ("default", False)
+        assert (state.channels, state.main_send) == (2, True)
+        async with project.edit("route") as edit:
+            edit.set_track(track, channels=6, main_send=False)
+        state = await track.read()
+        assert (state.channels, state.main_send) == (6, False)
         async with project.edit("mark") as edit:
             edit.set_track(track, color="#FF8001", polarity_inverted=True)
         state = await track.read()
@@ -258,6 +263,74 @@ def test_moves_tracks_only_in_front(tmp_path, at_reaper):
             await close_tab(back)
 
     asyncio.run(main())
+
+
+def test_changes_sends_while_tracks_move():
+    async def test(project):
+        async with project.edit("add") as edit:
+            a, b, c, d = (edit.add_track(name) for name in "abcd")
+            edit.change_sends(b, lambda sends: [*sends, Send(d, volume_db=-3), Send(a, volume_db=-1), Send(d, volume_db=-4)])
+        added = [(s.to, s.volume_db) for s in await b.sends()]
+        assert added == [(a, pytest.approx(-1)), (d, pytest.approx(-3)), (d, pytest.approx(-4))]
+        assert await a.sends() == []
+        r = project._raw
+        await r.SetTrackSendInfo_Value(b._handle, 0, 2, "B_MONO", 1)  # a Send does not tell this
+        full = Send(c, -6, 0.5, True, from_channel=3, to_channel=5, channels=4, tap="pre-fader", midi=False)
+
+        async with project.edit("change") as edit:
+            edit.move_track(d, before=a)  # changes the numbers of the sends
+            edit.set_track(b, channels=6)
+            edit.change_sends(b, lambda sends: [replace(s, volume_db=-9) if s.to == d else s for s in sends])
+            edit.change_sends(b, lambda sends: [s for s in sends if s.to != a] + [full])
+            e = edit.add_track("e", before=d)
+            edit.change_sends(b, lambda sends: [*sends, Send(e, channels=0), Send(e, channels=1, from_channel=2)])
+        sends = await b.sends()
+        assert [s.to for s in sends] == [e, e, d, d, c]
+        assert sends[:2] == [Send(e, channels=0), Send(e, channels=1, from_channel=2)]
+        assert [s.volume_db for s in sends[2:]] == [pytest.approx(v) for v in (-9, -9, -6)]
+        assert replace(sends[4], volume_db=-6) == full
+        assert [await r.GetTrackSendInfo_Value(b._handle, 0, i, "B_MONO") for i in range(5)] == [0, 0, 0, 1, 0]
+        assert (await c.read()).channels == 8  # what arrives needs them
+
+        assert await project.undo() == "change"
+        assert [s.to for s in await b.sends()] == [a, d, d]
+        assert await project.redo() == "change"
+        again = [replace(s, volume_db=round(s.volume_db, 6)) for s in await b.sends()]  # REAPER's history rounds
+        assert again == [replace(s, volume_db=round(s.volume_db, 6)) for s in sends]
+        async with project.edit("remove a track") as edit:
+            edit.remove(d)
+        assert [s.to for s in await b.sends()] == [e, e, c]
+
+    run(test)
+
+
+def test_refuses_sends_that_cannot_work():
+    async def test(project):
+        tracks = await add_folders(project)
+        a, b, d, folder = (tracks[name] for name in "abdF")
+        async with project.edit("send") as edit:
+            edit.change_sends(a, lambda sends: [Send(b)])
+            edit.change_sends(folder, lambda sends: [Send(d)])
+        for track, send, problem in (
+            (d, Send(d), "lead its sound back"),
+            (b, Send(a), "lead its sound back"),
+            (d, Send(a), "lead its sound back"),  # a sends to b, which is in the folder, which sends to d
+            (d, Send(tracks["e"], from_channel=3), "give it more"),
+        ):
+            with pytest.raises(ValueError, match=problem):
+                async with project.edit("bad") as edit:
+                    edit.change_sends(track, lambda sends: [*sends, send])
+        with pytest.raises(TypeError):
+            async with project.edit("bad") as edit:
+                edit.change_sends(d, lambda sends: [a])
+        assert await d.sends() == [] and await a.sends() == [Send(b)]
+        assert await project.undo() == "send"
+        async with project.edit("out of the folder") as edit:
+            edit.set_track(b, main_send=False)
+            edit.change_sends(folder, lambda sends: [Send(b)])
+        assert await folder.sends() == [Send(b)]
+
+    run(test)
 
 
 def test_moves_items_at_any_tempo():
@@ -650,6 +723,11 @@ def test_rejects_bad_changes_at_once():
                 lambda: edit.set_track(track, volume_db=13),
                 lambda: edit.set_track(track, pan=2),
                 lambda: edit.set_track(track, color="red"),
+                lambda: edit.set_track(track, channels=3),
+                lambda: Send(track, volume_db=13),
+                lambda: Send(track, channels=3),
+                lambda: Send(track, from_channel=0),
+                lambda: Send(track, tap="somewhere"),
                 lambda: edit.add_midi_item(track, start=0, length=1, notes=[Note(0, 2, 60)]),
                 lambda: edit.add_midi_item(track, start=-1, length=1),
                 lambda: edit.add_track("two\nlines"),
@@ -932,5 +1010,36 @@ def test_renders_to_a_wav_file(tmp_path, at_reaper):
             copies = reabridge.files.join_path(await project._raw.GetResourcePath(), "reabridge", f"render-{number}")
             await project._raw.EnumerateFiles(copies, -1)
             assert await project._raw.EnumerateFiles(copies, 0) is None
+
+    run(test)
+
+
+def test_sends_carry_the_sound(tmp_path, at_reaper):
+    async def loudest(project, name):
+        path = tmp_path / name
+        await project.render(at_reaper(path))
+        with wave.open(str(path)) as audio:
+            data = audio.readframes(audio.getnframes())
+        samples = [abs(int.from_bytes(data[i : i + 3], "little", signed=True)) for i in range(0, len(data), 3)]
+        return max(samples[::2]), max(samples[1::2])
+
+    async def test(project):
+        async with project.edit("add") as edit:
+            synth, middle, out = (edit.add_track(name) for name in ("synth", "middle", "out"))
+            edit.add_midi_item(synth, start=0, length=1, notes=[Note(0, 1, 60)])
+            edit.add_effect(synth, "ReaSynth")
+            edit.set_track(synth, main_send=False)
+            edit.set_track(middle, main_send=False)
+            edit.change_sends(synth, lambda _: [Send(middle, to_channel=3)])
+            edit.change_sends(middle, lambda _: [Send(out, from_channel=3)])
+        left, right = await loudest(project, "through.wav")
+        assert left == right > 100000
+        async with project.edit("other channels") as edit:
+            edit.change_sends(middle, lambda sends: [replace(s, from_channel=1) for s in sends])
+        assert await loudest(project, "silent.wav") == (0, 0)
+        async with project.edit("one channel, softer") as edit:
+            edit.change_sends(middle, lambda sends: [replace(s, from_channel=3, channels=1, volume_db=-6) for s in sends])
+        soft = await loudest(project, "one.wav")
+        assert soft == (pytest.approx(left * 10 ** (-6 / 20), rel=0.01),) * 2
 
     run(test)

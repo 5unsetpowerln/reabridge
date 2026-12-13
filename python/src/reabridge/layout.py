@@ -54,6 +54,10 @@ class Layout:
             end += 1
         return end
 
+    def folder(self, track: Track) -> Track | None:
+        index = self.index(track)
+        return next((self.tracks[i] for i in reversed(range(index)) if self.levels[i] < self.levels[index]), None)
+
     def _target(self, place: Place | None) -> tuple[int, int]:
         if place is None:
             return len(self.tracks), 0

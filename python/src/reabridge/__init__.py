@@ -19,6 +19,7 @@ which offers none of these guarantees.
 from . import raw
 from .edit import Edit
 from .project import AudioItem, Effect, Item, MasterTrack, MidiItem, Project, Track, connect
+from .sends import Send
 from .values import Audio, EffectParameter, EffectState, Error, ItemState, Note, Tempo, TrackState
 
 __all__ = [
@@ -35,6 +36,7 @@ __all__ = [
     "MidiItem",
     "Note",
     "Project",
+    "Send",
     "Tempo",
     "Track",
     "TrackState",
