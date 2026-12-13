@@ -12,14 +12,16 @@ from typing import Any
 
 import capnp
 
-from . import raw
-from .project import ATTEMPTS, MAX_STATE, STATE_KEYS, Effect, Item, ItemNotes, MasterTrack, MidiItem, Project, Track, read_notes
+from . import files, raw
+from .layout import Layout, Place, place_of
+from .project import ATTEMPTS, CUSTOM_COLOR, MAX_STATE, STATE_KEYS, Effect, Item, ItemNotes, MasterTrack, MidiItem, Project, Track, read_notes
 from .values import (
     SILENCE,
     EffectState,
     Error,
     Note,
     Tempo,
+    check_color,
     check_length,
     check_number,
     check_text,
@@ -76,21 +78,53 @@ class Edit:
 
     # Tracks
 
-    def add_track(self, name: str, *, after: Track | None = None) -> Track:
-        """Adds a track below another one, or at the bottom."""
+    def add_track(
+        self, name: str, *, before: Track | None = None, after: Track | None = None, into: Track | None = None
+    ) -> Track:
+        """Adds a track before or after another one, into a folder, or at the bottom.
+
+        The places are those of move_track.
+        """
         self._check_open()
         check_text("name", name)
-        if after is not None:
-            self._check(after, Track)
+        place = self._place(before, after, into)
         track = Track(self._project)
         self._add(track)
 
         async def change(r: _Recorder) -> None:
-            await r.insert_track(track, after)
+            await r.insert_track(track, place)
             r.require.GetSetMediaTrackInfo_String(r.handle(track), "P_NAME", name, True)
 
         self._changes.append(change)
         return track
+
+    def move_track(
+        self, track: Track, *, before: Track | None = None, after: Track | None = None, into: Track | None = None
+    ) -> None:
+        """Moves a track, with all that is in it when it is a folder.
+
+        before and after put it above or below another track, in the same folder as that one, and
+        below all that is in it when that is a folder. into puts it at the end of a folder, and
+        makes a folder of a track that is none yet. A folder is a track like others, and no longer
+        one once nothing is in it.
+
+        REAPER moves tracks only in the project in front.
+        """
+        self._check(track, Track)
+        place = self._place(before, after, into)
+        if place is None:
+            raise ValueError("give one of before, after and into")
+
+        async def change(r: _Recorder) -> None:
+            await r.move_track(track, place)
+
+        self._changes.append(change)
+
+    def _place(self, before: Track | None, after: Track | None, into: Track | None) -> Place | None:
+        place = place_of(before, after, into)
+        if place is not None:
+            self._check(place.track, Track)
+        return place
 
     def set_track(
         self,
@@ -101,8 +135,13 @@ class Edit:
         pan: float | None = None,
         muted: bool | None = None,
         soloed: bool | None = None,
+        color: str | None = None,
+        polarity_inverted: bool | None = None,
     ) -> None:
-        """Changes what is given of a track. volume_db goes up to 12, and -inf is silence."""
+        """Changes what is given of a track.
+
+        volume_db goes up to 12, and -inf is silence. color is like "#ff8000", or "default".
+        """
         self._check(track, Track)
         values: dict[str, float] = {}
         if name is not None:
@@ -115,12 +154,18 @@ class Edit:
             values["B_MUTE"] = float(bool(muted))
         if soloed is not None:
             values["I_SOLO"] = 2.0 if soloed else 0.0  # 2 is solo in place, what REAPER's button does
+        if polarity_inverted is not None:
+            values["B_PHASE"] = float(bool(polarity_inverted))
+        rgb = None if color is None else check_color(color)
 
         async def change(r: _Recorder) -> None:
             if name is not None:
                 r.require.GetSetMediaTrackInfo_String(r.handle(track), "P_NAME", name, True)
             for key, value in values.items():
                 r.require.SetMediaTrackInfo_Value(r.handle(track), key, value)
+            if color is not None:
+                native = CUSTOM_COLOR | await self._project._raw.ColorToNative(*rgb) if rgb else 0
+                r.require.SetMediaTrackInfo_Value(r.handle(track), "I_CUSTOMCOLOR", float(native))
 
         self._changes.append(change)
 
@@ -285,7 +330,10 @@ class Edit:
         self._changes.append(change)
 
     def remove(self, what: Track | Item | Effect) -> None:
-        """Removes a track with all it holds, an item or an effect. It cannot be used after this."""
+        """Removes a track with its items and effects, an item or an effect. It cannot be used after this.
+
+        The tracks in a folder that is removed stay, in the folder that one was in.
+        """
         self._check(what, (Track, Item, Effect))
         if id(what) in self._added:
             raise ValueError("an edit cannot remove what it adds")
@@ -293,7 +341,7 @@ class Edit:
 
         async def removal(r: _Recorder) -> None:
             if isinstance(what, Track):
-                r.attempt.DeleteTrack(r.handle(what))
+                await r.remove_track(what)
             elif isinstance(what, Item):
                 r.require.DeleteTrackMediaItem(r.attempt.GetMediaItem_Track(r.handle(what)), r.handle(what))
             else:
@@ -336,6 +384,7 @@ class Edit:
                     await recorder.write_states()
                     for removal in self._removals:
                         await removal(recorder)
+                    recorder.write_folders()
                     await recorder.run()
                 except BaseException:
                     await recorder.restore_effects()
@@ -387,7 +436,10 @@ class _Recorder:
         self.tempo_set = False
         self._handles: dict[int, raw.Handle | raw.Call] = {}  # of the objects used so far, by id()
         self._created: list[tuple[Any, raw.Call | None, raw.Call]] = []
-        self._tracks: list[Track] | None = None
+        self._layout: Layout | None = None
+        self._folders_changed = False
+        self._selected_before: list[tuple[Track, float]] = []
+        self._selected: list[tuple[Track, float]] | None = None  # the same, once tracks are moved
         self._effects: list[tuple[Track, list[Effect]]] = []
         self._notes: list[tuple[MidiItem, ItemNotes, list[Note]]] = []
         self._parameters: list[_NewParameters] = []
@@ -450,21 +502,83 @@ class _Recorder:
 
     # Tracks
 
-    async def insert_track(self, track: Track, after: Track | None) -> None:
-        if self._tracks is None:
-            self._tracks = await self._project.tracks()
-            for i, known in enumerate(self._tracks):
+    async def _tracks(self) -> Layout:
+        if self._layout is None:
+            tracks = await self._project.tracks()
+            handles = [track._existing() for track in tracks]
+            answers = await self._project._read(
+                lambda r, _: [
+                    *(r.GetMediaTrackInfo_Value(handle, "I_FOLDERDEPTH") for handle in handles),
+                    *(r.GetMediaTrackInfo_Value(handle, "I_SELECTED") for handle in handles),
+                ]
+            )
+            self._layout = Layout(tracks, [int(depth) for depth in answers[: len(tracks)]])
+            self._selected_before = list(zip(tracks, answers[len(tracks) :]))
+            inside: list[Track] = []  # the folders around the track
+            for i, (track, level) in enumerate(zip(tracks, self._layout.levels)):
                 there = self.check.GetTrack(self._project_handle, i)
-                (await self._batch.expect(known._guid)).GetTrackGUID(there)
-        index = len(self._tracks)
-        if after is not None:
-            if after not in self._tracks:
-                raise Error("the track to add one after no longer exists")
-            index = self._tracks.index(after) + 1
+                (await self._batch.expect(track._guid)).GetTrackGUID(there)
+                del inside[level:]
+                if inside:
+                    (await self._batch.expect(inside[-1]._guid)).GetTrackGUID(self.check.GetParentTrack(there))
+                inside.append(track)
+        return self._layout
+
+    async def insert_track(self, track: Track, place: Place | None) -> None:
+        layout = await self._tracks()
+        index = layout.insert(track, place)
+        self._folders_changed = True
         self.require.InsertTrackInProject(self._project_handle, index, 0)
         handle = self.require.GetTrack(self._project_handle, index)
         self.created(track, handle, self.attempt.GetTrackGUID(handle))
-        self._tracks.insert(index, track)
+
+    async def move_track(self, track: Track, place: Place) -> None:
+        layout = await self._tracks()
+        before = list(layout.tracks)
+        self._write_depths()  # REAPER moves what it takes to be in a folder along with it
+        moved, index = layout.move(track, place)
+        self._folders_changed = True
+        if layout.tracks == before:
+            return
+        if self._selected is None:
+            await self._check_in_front()
+            self._selected = self._selected_before
+        for each in before:
+            self.require.SetMediaTrackInfo_Value(self.handle(each), "I_SELECTED", float(each in moved))
+        self.require.ReorderSelectedTracks(index, 0)
+
+    async def _check_in_front(self) -> None:
+        """Makes sure that the project is in front, as REAPER moves the tracks selected there."""
+        path = self._project.path
+        tab = await files.find_tab(self._project._raw, path) if path else (0, "")
+        _, in_front = await self._project._raw.EnumProjects(-1)
+        if tab is None or in_front != tab[1]:
+            raise Error("REAPER moves tracks only in the project in front: have the user bring this one to the front")
+        (await self._batch.expect(in_front)).EnumProjects(-1)
+        first = self._selected_before[0][0] if self._selected_before else None
+        if first:  # projects without a file have the same name
+            (await self._batch.expect(first._guid)).GetTrackGUID(self.check.GetTrack(None, 0))
+        elif await self._project._raw.CountTracks(None):
+            raise Error("REAPER moves tracks only in the project in front, which is another one")
+
+    async def remove_track(self, track: Track) -> None:
+        (await self._tracks()).remove(track)
+        self._folders_changed = True
+        self.attempt.DeleteTrack(self.handle(track))
+
+    def write_folders(self) -> None:
+        """Puts the folders and the selection right, after all that adds, moves and removes tracks."""
+        self._write_depths()
+        if self._selected is not None:
+            for track in self._layout.tracks:
+                before = next((selected for known, selected in self._selected if known == track), 0.0)
+                self.require.SetMediaTrackInfo_Value(self.handle(track), "I_SELECTED", before)
+
+    def _write_depths(self) -> None:
+        if self._folders_changed:
+            for track, depth in zip(self._layout.tracks, self._layout.depths()):
+                self.require.SetMediaTrackInfo_Value(self.handle(track), "I_FOLDERDEPTH", float(depth))
+            self._folders_changed = False
 
     # Effects
 

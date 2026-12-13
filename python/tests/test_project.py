@@ -45,6 +45,27 @@ async def names(project):
     return [(await track.read()).name for track in await project.tracks()]
 
 
+async def tree(project):
+    """The names of the tracks, each after those of the folders it is in."""
+    paths = []
+    for track in await project.tracks():
+        path = [(await track.read()).name]
+        while track := await track.folder():
+            path.insert(0, (await track.read()).name)
+        paths.append("/".join(path))
+    return paths
+
+
+async def add_folders(project):
+    """Adds a, F with b and c in it, d and e."""
+    async with project.edit("add folders") as edit:
+        tracks = {name: edit.add_track(name) for name in "aFde"}
+        for name in "bc":
+            tracks[name] = edit.add_track(name, into=tracks["F"])
+    assert await tree(project) == ["a", "F", "F/b", "F/c", "d", "e"]
+    return tracks
+
+
 def close(a, b):
     return len(a) == len(b) and all(
         math.isclose(x.start, y.start, abs_tol=1e-6)
@@ -81,6 +102,15 @@ def test_changes_a_track():
         state = await track.read()
         assert (state.name, state.soloed, state.muted) == ("lead", True, False)
         assert (state.volume_db, state.pan) == (pytest.approx(-6), pytest.approx(-0.5))
+        assert (state.color, state.polarity_inverted) == ("default", False)
+        async with project.edit("mark") as edit:
+            edit.set_track(track, color="#FF8001", polarity_inverted=True)
+        state = await track.read()
+        assert (state.name, state.color, state.polarity_inverted) == ("lead", "#ff8001", True)
+        async with project.edit("unmark") as edit:
+            edit.set_track(track, color="default", polarity_inverted=False)
+        state = await track.read()
+        assert (state.color, state.polarity_inverted) == ("default", False)
         async with project.edit("silence") as edit:
             edit.set_track(track, volume_db=-math.inf, soloed=False, muted=True)
         state = await track.read()
@@ -105,6 +135,129 @@ def test_places_and_removes_tracks():
         assert await names(project) == ["b", "after a", "b2", "c"]
 
     run(test)
+
+
+@pytest.mark.parametrize(
+    "track, place, expected",
+    [
+        ("d", {"before": "b"}, ["a", "F", "F/d", "F/b", "F/c", "e"]),
+        ("d", {"after": "b"}, ["a", "F", "F/b", "F/d", "F/c", "e"]),
+        ("e", {"into": "F"}, ["a", "F", "F/b", "F/c", "F/e", "d"]),
+        ("d", {"into": "F"}, ["a", "F", "F/b", "F/c", "F/d", "e"]),  # stays where it is
+        ("c", {"after": "F"}, ["a", "F", "F/b", "c", "d", "e"]),  # this too
+        ("b", {"after": "F"}, ["a", "F", "F/c", "b", "d", "e"]),
+        ("b", {"before": "a"}, ["b", "a", "F", "F/c", "d", "e"]),
+        ("F", {"after": "e"}, ["a", "d", "e", "F", "F/b", "F/c"]),
+        ("F", {"before": "a"}, ["F", "F/b", "F/c", "a", "d", "e"]),
+        ("F", {"into": "d"}, ["a", "d", "d/F", "d/F/b", "d/F/c", "e"]),
+        ("a", {"into": "c"}, ["F", "F/b", "F/c", "F/c/a", "d", "e"]),
+        ("a", {"after": "F"}, ["F", "F/b", "F/c", "a", "d", "e"]),
+    ],
+)
+def test_moves_tracks_and_folders(track, place, expected):
+    async def test(project):
+        tracks = await add_folders(project)
+        r = project._raw
+        await r.SetOnlyTrackSelected(tracks["e"]._handle)
+        async with project.edit("move") as edit:
+            edit.move_track(tracks[track], **{side: tracks[other] for side, other in place.items()})
+        assert await tree(project) == expected
+        selected = [await r.GetMediaTrackInfo_Value(t._handle, "I_SELECTED") for t in tracks.values()]
+        assert selected == [float(name == "e") for name in tracks]
+        assert await project.undo() == "move"
+        assert await tree(project) == ["a", "F", "F/b", "F/c", "d", "e"]
+        assert await project.redo() == "move"
+        assert await tree(project) == expected
+
+    run(test)
+
+
+def test_changes_folders_many_times_in_one_edit():
+    async def test(project):
+        tracks = await add_folders(project)
+        async with project.edit("rearrange") as edit:
+            edit.move_track(tracks["c"], after=tracks["F"])
+            x = edit.add_track("x", into=tracks["F"])
+            edit.move_track(tracks["F"], after=tracks["e"])
+            edit.move_track(x, into=tracks["d"])
+            edit.move_track(tracks["F"], into=x)
+            edit.add_track("y", before=tracks["F"])
+            edit.remove(tracks["a"])
+        assert await tree(project) == ["c", "d", "d/x", "d/x/y", "d/x/F", "d/x/F/b", "e"]
+        assert await project.undo() == "rearrange"
+        assert await tree(project) == ["a", "F", "F/b", "F/c", "d", "e"]
+        assert await project.undo() == "add folders"
+        assert await project.tracks() == []
+
+    run(test)
+
+
+def test_removing_tracks_keeps_the_folders():
+    async def test(project):
+        tracks = await add_folders(project)
+        async with project.edit("remove the last of a folder") as edit:
+            edit.remove(tracks["c"])
+        assert await tree(project) == ["a", "F", "F/b", "d", "e"]
+        await project.undo()
+        async with project.edit("remove a folder") as edit:
+            edit.remove(tracks["F"])
+        assert await tree(project) == ["a", "b", "c", "d", "e"]
+        assert await project.undo() == "remove a folder"
+        # What REAPER's own functions may leave: an end without a folder.
+        await project._raw.DeleteTrack(tracks["F"]._handle)
+        async with project.edit("add") as edit:
+            edit.add_track("f")
+        assert await tree(project) == ["a", "b", "c", "d", "e", "f"]
+
+    run(test)
+
+
+def test_rejects_places_that_make_no_sense():
+    async def test(project):
+        tracks = await add_folders(project)
+        async with project.edit("bad") as edit:
+            with pytest.raises(ValueError, match="give one"):
+                edit.move_track(tracks["a"])
+            with pytest.raises(ValueError, match="only one"):
+                edit.move_track(tracks["a"], before=tracks["b"], into=tracks["F"])
+        for other in "Fb":
+            with pytest.raises(ValueError, match="itself"):
+                async with project.edit("into itself") as edit:
+                    edit.move_track(tracks["F"], into=tracks[other])
+        assert await tree(project) == ["a", "F", "F/b", "F/c", "d", "e"]
+        assert await project.undo() == "add folders"
+
+    run(test)
+
+
+def test_moves_tracks_only_in_front(tmp_path, at_reaper):
+    async def main():
+        async with connect(at_reaper(tmp_path / "back.rpp"), create=True) as back:
+            async with back.edit("add") as edit:
+                a, b = edit.add_track("a"), edit.add_track("b")
+            async with connect(at_reaper(tmp_path / "front.rpp"), create=True) as front:
+                async with front.edit("add") as edit:
+                    x = edit.add_track("x")
+                    edit.add_track("y")
+                with pytest.raises(Error, match="in front"):
+                    async with back.edit("move") as edit:
+                        edit.move_track(b, before=a)
+                assert await names(back) == ["a", "b"]
+                async with back.edit("add to a folder") as edit:
+                    edit.add_track("c", into=b)
+                assert await tree(back) == ["a", "b", "b/c"]
+                async with front.edit("move") as edit:
+                    edit.move_track(x, after=(await front.tracks())[1])
+                assert await names(front) == ["y", "x"]
+                await front.save()
+                await close_tab(front)
+            async with back.edit("move") as edit:
+                edit.move_track(b, before=a)
+            assert await tree(back) == ["b", "b/c", "a"]
+            await back.save()
+            await close_tab(back)
+
+    asyncio.run(main())
 
 
 def test_moves_items_at_any_tempo():
@@ -496,6 +649,7 @@ def test_rejects_bad_changes_at_once():
                 lambda: edit.set_track(track, volume_db=math.nan),
                 lambda: edit.set_track(track, volume_db=13),
                 lambda: edit.set_track(track, pan=2),
+                lambda: edit.set_track(track, color="red"),
                 lambda: edit.add_midi_item(track, start=0, length=1, notes=[Note(0, 2, 60)]),
                 lambda: edit.add_midi_item(track, start=-1, length=1),
                 lambda: edit.add_track("two\nlines"),

@@ -50,6 +50,11 @@ Times and lengths are in quarter notes, except for places in an audio file. Read
 one moment (`await track.read()`); read again to see later changes. The docstrings of `Project`,
 `Track`, `MidiItem`, `AudioItem`, `Effect` and `Edit` say the rest.
 
+`edit.move_track()` moves a track before or after another one, or into a folder, with all that is in it.
+A folder is a track that others are in, so moving one into a track makes that a folder, and
+`Track.folder()` tells the one a track is in. REAPER moves tracks only in the project in front, so
+elsewhere this raises `Error`; adding and removing tracks works in any.
+
 `AudioItem.audio()` tells which file an item plays, from where in it, how fast and how loud, so a
 program can open the file itself. `project.master()` is the master track.
 

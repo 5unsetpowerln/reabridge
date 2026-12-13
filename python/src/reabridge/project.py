@@ -25,6 +25,7 @@ ATTEMPTS = 5
 # What REAPER calls the states of effects: those of VST, and those of CLAP ones.
 STATE_KEYS = ("vst_chunk", "clap_chunk")
 SOUND = 0.2  # seconds of sound processing in which effects take their states
+CUSTOM_COLOR = 0x1000000  # set in the color of a track that has one of its own
 MAX_STATE = 4 * 1024 * 1024 - 1  # characters the plug-in has room for
 
 # Makes calls in a batch, given the project it is for.
@@ -61,11 +62,14 @@ class _AnyTrack(_Object):
         track = self._existing()
 
         def record(r: raw.Reaper, _: raw.Call) -> list[raw.Call]:
-            values = [r.GetMediaTrackInfo_Value(track, key) for key in ("D_VOL", "D_PAN", "B_MUTE", "I_SOLO")]
+            values = [r.GetMediaTrackInfo_Value(track, key) for key in ("D_VOL", "D_PAN", "B_MUTE", "I_SOLO", "I_CUSTOMCOLOR", "B_PHASE")]
             return [r.GetSetMediaTrackInfo_String(track, "P_NAME", "", False), *values]
 
-        (_, name), volume, pan, muted, soloed = await self._project._read(record)
-        return TrackState(name, to_db(volume), pan, bool(muted), bool(soloed))
+        (_, name), volume, pan, muted, soloed, color, inverted = await self._project._read(record)
+        shown = "default"
+        if int(color) & CUSTOM_COLOR:
+            shown = "#%02x%02x%02x" % tuple(await self._project._raw.ColorFromNative(int(color) & (CUSTOM_COLOR - 1)))
+        return TrackState(name, to_db(volume), pan, bool(muted), bool(soloed), shown, bool(inverted))
 
     async def effects(self) -> list[Effect]:
         """The effects on the track, in the order the sound passes them."""
@@ -78,6 +82,16 @@ class MasterTrack(_AnyTrack):
 
 
 class Track(_AnyTrack):
+    async def folder(self) -> Track | None:
+        """The track whose folder this one is in, or None. A track is a folder when others are in it."""
+        track = self._existing()
+
+        async def read() -> Track | None:
+            (parent,) = await self._project._read(lambda r, _: [r.GetParentTrack(track)])
+            return Track(self._project, parent, await self._project._raw.GetTrackGUID(parent)) if parent else None
+
+        return await _translate(read())
+
     async def items(self) -> list[Item]:
         """The items on the track from first to last.
 

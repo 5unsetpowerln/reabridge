@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 
 import capnp
@@ -62,6 +63,14 @@ def to_db(gain: float) -> float:
     return 20 * math.log10(abs(gain)) if gain else SILENCE
 
 
+def check_color(color: str) -> tuple[int, int, int] | None:
+    if check_text("color", color) == "default":
+        return None
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+        raise ValueError(f"color must be like '#ff8000', or 'default', not {color!r}")
+    return int(color[1:3], 16), int(color[3:5], 16), int(color[5:7], 16)
+
+
 def check_volume(value: float) -> float:
     return value if value == SILENCE else check_number("volume_db", value, -150.0, 12.0)
 
@@ -107,6 +116,8 @@ class TrackState:
     pan: float  # -1 is left, 1 is right
     muted: bool
     soloed: bool
+    color: str  # such as "#ff8000", or "default"
+    polarity_inverted: bool
 
 
 @dataclass(frozen=True)
