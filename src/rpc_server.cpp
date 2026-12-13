@@ -1,11 +1,11 @@
 #include "rpc_server.hpp"
 
 #include <future>
-#include <stdexcept>
 #include <thread>
 
 #include <capnp/rpc-twoparty.h>
 #include <kj/async-io.h>
+#include <kj/exception.h>
 
 #include "batch.hpp"
 #include "bridge.capnp.h"
@@ -68,7 +68,10 @@ struct RpcServer::Thread {
 
 RpcServer::RpcServer(const std::string &address, MainThread &main_thread)
     : thread_(std::make_unique<Thread>()) {
-    std::promise<void> listening;
+    // What made listening fail. KJ's exceptions abort when the thread that
+    // destroys them did not throw them, so a copy is passed on and not the one
+    // that was caught.
+    std::promise<kj::Maybe<kj::Exception>> listening;
     auto listened = listening.get_future();
     thread_->thread = std::thread([this, address, &main_thread,
                                    listening = std::move(listening)]() mutable {
@@ -81,24 +84,23 @@ RpcServer::RpcServer(const std::string &address, MainThread &main_thread)
             auto stopped = kj::newPromiseAndFulfiller<void>();
             thread_->executor = &kj::getCurrentThreadExecutor();
             thread_->stop = kj::mv(stopped.fulfiller);
-            listening.set_value();
+            listening.set_value(nullptr);
             server.listen(*listener)
                 .exclusiveJoin(kj::mv(stopped.promise))
                 .wait(io.waitScope);
         } catch (...) {
             try {
-                listening.set_exception(std::current_exception());
+                listening.set_value(kj::getCaughtExceptionAsKj());
             } catch (const std::future_error &) {
                 // The failure happened after listening started; the destructor
                 // is already stopping.
             }
         }
     });
-    try {
-        listened.get();
-    } catch (...) {
+    auto failure = listened.get();
+    KJ_IF_MAYBE (e, failure) {
         thread_->thread.join();
-        throw;
+        kj::throwFatalException(kj::mv(*e));
     }
 }
 
