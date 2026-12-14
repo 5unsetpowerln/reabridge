@@ -102,9 +102,26 @@ undoing such an edit may not bring the old values back.
 `project.render()` saves a copy in the folder `reabridge` of REAPER's resource directory, and starts another
 REAPER that renders the copy and ends. The one in use keeps its windows and goes on working. The other
 one loads the effects first, which takes some seconds with large instruments, and needs the memory for
-them again. It waits two more seconds before it starts, as some effects are not ready when they are loaded. On Windows its windows stay out of sight, on a desktop of their own; when one of them waits for
-an answer, the call fails after a minute and tells what it says. REAPER lists the copy among the recent
-projects.
+them again. It waits two more seconds before it starts, as some effects are not ready when they are loaded.
+
+`connect(apart=True)` starts another REAPER too, and gives a new project in it, or with a path the project
+saved there. Try instruments and large changes there: a crash does not take the project of the user with
+it, and nothing appears in front of them.
+
+```python
+async with reabridge.connect(apart=True) as trial:
+    async with trial.edit("try a state") as edit:
+        track = edit.add_track("drums")
+        edit.add_midi_item(track, start=0, length=4, notes=[Note(0, 1, 38)])
+        edit.set_state(edit.add_effect(track, "MODO DRUM"), await effect.state())
+    await trial.render("/songs/trial/snare.wav")
+```
+
+It has the effects and settings of the REAPER connected to, but no sound device, MIDI devices or control
+surfaces. It ends with the connection, without saving. Its plug-in listens on a port of its own between
+20000 and 31999, which a firewall must let through when REAPER runs on another machine; `render()` needs
+that as well. On Windows its windows stay out of sight, on a desktop of their own; when one of them waits
+for an answer, the call fails after a minute and tells what it says.
 
 `connect(path)` opens the project in a new tab unless it is open already, and `connect()` takes the
 one in front. Several can be open at once. Paths are absolute, on the machine REAPER runs on.

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 import capnp
 
 from . import files, raw
+from .apart import start as start_apart
 from .automation import Point, read_envelope
 from .script import effect_lines, read_script
 from .sends import Send, read_routing
@@ -669,6 +670,7 @@ async def connect(
     path: str | os.PathLike[str] | None = None,
     *,
     create: bool = False,
+    apart: bool = False,
     host: str = raw.client.DEFAULT_HOST,
     port: int = raw.client.DEFAULT_PORT,
 ) -> AsyncIterator[Project]:
@@ -680,12 +682,20 @@ async def connect(
     someone closes it.
 
     Without path, gives the project whose tab is in front at that moment.
+
+    With apart, another REAPER is started for it, with the same effects, and ends with the connection,
+    without saving. The one in use is then safe from effects that crash, and its user from waiting.
+    Without path it gives a new project. On Windows the other REAPER stays out of sight, and when one of
+    its windows waits for an answer, it ends after a minute, and an Error tells what the window says.
     """
     if path is not None:
         path = files.check_path(path, ".rpp")
     elif create:
         raise ValueError("give the path of the project to create")
-    async with raw.connect(host, port) as connection:
+    async with contextlib.AsyncExitStack() as stack:
+        connection = await stack.enter_async_context(raw.connect(host, port))
+        if apart:
+            connection, _ = await stack.enter_async_context(start_apart(connection))
         if path is None:
             handle, name = await connection.EnumProjects(-1)
             yield Project(connection, name or None, handle)

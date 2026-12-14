@@ -206,9 +206,10 @@ class Batch:
 class Connection(Reaper):
     """A connection to the plug-in, which calls REAPER's functions one by one or in a Batch."""
 
-    def __init__(self, bridge: Any):
+    def __init__(self, bridge: Any, host: str):
         super().__init__(bridge.reaper().reaper)
         self._bridge = bridge
+        self.host = host
 
     async def batch(self) -> Batch:
         batch = (await self._bridge.batch()).batch
@@ -252,6 +253,6 @@ async def connect(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> AsyncIt
         stream = await capnp.AsyncIoStream.create_connection(host, port)
         client = capnp.TwoPartyClient(stream)
         try:
-            yield Connection(client.bootstrap().cast_as(load_schema().Bridge))
+            yield Connection(client.bootstrap().cast_as(load_schema().Bridge), host)
         finally:
             stream.close()

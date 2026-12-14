@@ -1,6 +1,7 @@
 """Tests of the high-level library against a running REAPER (`mise run test` starts one)."""
 
 import asyncio
+import itertools
 import math
 import os
 import struct
@@ -1234,6 +1235,53 @@ def test_paths_are_understood_for_any_system():
     assert reabridge.files.split_path("C:\\a\\Song.RPP") == ("C:\\a", "Song.RPP")
 
 
+async def nothing_is_left_of_another_reaper(project):
+    r = project._raw
+    directory = await r.GetResourcePath()
+    copies = reabridge.files.join_path(directory, "reabridge")
+    async with asyncio.timeout(20):
+        while True:
+            names = []
+            for path in (directory, copies):
+                await r.EnumerateFiles(path, -1)  # read the disk again
+                for index in itertools.count():
+                    if not (name := await r.EnumerateFiles(path, index)):
+                        break
+                    names.append(name)
+            if not any(name.startswith(("reabridge-", "copy-", "problem-")) for name in names):
+                return
+            await asyncio.sleep(0.5)
+
+
+def test_works_in_a_reaper_apart_from_the_one_in_use(tmp_path, at_reaper):
+    async def test(project):
+        async with project.edit("add an effect") as edit:
+            eq = edit.add_effect(edit.add_track("mine"), "JS: 3-Band EQ")
+        state = await eq.state()
+        async with reabridge.connect(apart=True, host=HOST, port=PORT) as other:
+            assert other.path is None and await other._raw.Audio_IsRunning()
+            async with other.edit("try it") as edit:
+                track = edit.add_track("tried")
+                edit.add_midi_item(track, start=0, length=2, notes=[Note(0, 1, 60)])
+                edit.add_effect(track, "ReaSynth")
+                edit.set_state(edit.add_effect(track, "JS: 3-Band EQ"), state)
+            assert (await names(other), await names(project)) == (["tried"], ["mine"])
+            await other.render(at_reaper(tmp_path / "tried.wav"))
+            await other.save(at_reaper(tmp_path / "tried.rpp"))
+        with wave.open(str(tmp_path / "tried.wav")) as audio:
+            assert any(audio.readframes(audio.getnframes()))
+        path = at_reaper(tmp_path / "tried.rpp")
+        async with reabridge.connect(path, apart=True, host=HOST, port=PORT) as other:
+            assert await names(other) == ["tried"]
+            assert await reabridge.files.find_tab(project._raw, path) is None
+        with pytest.raises(Error, match="does not exist"):
+            async with reabridge.connect(at_reaper(tmp_path / "no.rpp"), apart=True, host=HOST, port=PORT):
+                pass
+        await nothing_is_left_of_another_reaper(project)
+
+    run(test)
+
+
 def test_renders_to_a_wav_file(tmp_path, at_reaper):
     path = tmp_path / "out.wav"
 
@@ -1261,10 +1309,7 @@ def test_renders_to_a_wav_file(tmp_path, at_reaper):
         for other in others:
             with wave.open(str(other)) as audio:
                 assert any(audio.readframes(audio.getnframes()))
-        for number in (1, 2):
-            copies = reabridge.files.join_path(await project._raw.GetResourcePath(), "reabridge", f"render-{number}")
-            await project._raw.EnumerateFiles(copies, -1)
-            assert await project._raw.EnumerateFiles(copies, 0) is None
+        await nothing_is_left_of_another_reaper(project)
 
     run(test)
 
