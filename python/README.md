@@ -83,11 +83,12 @@ reversed=True` the sound up to 2.5 seconds is heard from its end. `AudioItem.aud
 item, and `edit.set_audio()` changes it. `project.master()` is the master track,
 whose volume `edit.set_track()` changes like that of others.
 
-`Effect.state()` gives all settings of a VST or CLAP effect as bytes, also those that are no
+`Effect.state()` gives all settings of a VST, CLAP or JS effect as bytes, also those that are no
 parameters, and `edit.set_state()` puts them back, or into another effect of the same kind. A program
 that understands the bytes can change them with `edit.change_state()`. The effect has taken the state
 when the edit is done. Some take one only when they next process sound; those that process none at that
-moment, such as with the audio device closed, are loaded again, which closes their windows. `undo()`
+moment, such as with the audio device closed, are loaded again, which closes their windows. A JS effect
+always is. `undo()`
 and `redo()` open a closed audio device for a moment for the same reason. Where REAPER has none, such
 an effect gives the state from before until the project is next played or rendered.
 

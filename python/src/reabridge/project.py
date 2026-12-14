@@ -15,6 +15,7 @@ import capnp
 
 from . import files, raw
 from .automation import Point, read_envelope
+from .script import effect_lines, read_script
 from .sends import Send, read_routing
 from .values import (
     SHAPES,
@@ -270,15 +271,21 @@ class Effect:
         return (await read_envelope(self, name)).points
 
     async def state(self) -> EffectState:
-        """All settings of the effect. Only VST and CLAP effects give them, and not all of those do."""
+        """All settings of the effect, which VST, CLAP and JS effects give, though not all of them do."""
         return (await self._read_state())[0]
 
     async def _read_state(self) -> tuple[EffectState, str]:
         """The state, and the text REAPER gives for it."""
         track = self.track._existing()
-        (_, name), *texts = await self._read(
-            lambda r, index: [r.TrackFX_GetNamedConfigParm(track, index, key) for key in ("fx_name", *STATE_KEYS)]
+        (_, name), (_, kind), *texts = await self._read(
+            lambda r, index: [
+                r.TrackFX_GetNamedConfigParm(track, index, key) for key in ("fx_name", "fx_type", *STATE_KEYS)
+            ]
         )
+        if kind == "JS":
+            ((_, text),) = await self._read(lambda r, _: [r.GetTrackStateChunk(track, False)])
+            state = read_script(effect_lines(text, self._guid))
+            return EffectState(name, state.encode()), state
         text = next((text for known, text in texts if known and text), None)
         if text is None:
             raise Error(f"{name!r} does not give its state")

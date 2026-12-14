@@ -17,6 +17,7 @@ from . import files, raw
 from .automation import ENVELOPES, Envelope, Point, check_points, read_envelope, scaled, write_envelope
 from .layout import Layout, Place, place_of
 from .project import ATTEMPTS, CUSTOM_COLOR, MAX_STATE, STATE_KEYS, AudioItem, Effect, Item, ItemMidi, MasterTrack, MidiItem, Project, Track, read_midi
+from .script import effect_lines, read_script, with_script
 from .sends import MAX_CHANNELS, Routing, Send, SendInReaper, read_routing
 from .values import (
     SHAPES,
@@ -625,6 +626,7 @@ class Edit:
         try:
             for change in changes:
                 await change(recorder)
+            await recorder.write_scripts()
             recorder.write_midi()
             await recorder.write_automation()
             await recorder.write_sends()
@@ -1095,8 +1097,8 @@ class _Recorder:
             waits = []
             for new in self._parameters:
                 with contextlib.suppress(Error):  # it may give no state
-                    _, text = await new.effect._read_state()
-                    if new.changed:
+                    state, text = await new.effect._read_state()
+                    if new.changed and not state.is_script:  # those take everything at once
                         waits.append((new.effect, text))
                 track, index = await self._find_for(batch, new.effect)
                 for parameter, value in new.values.items():
@@ -1129,6 +1131,37 @@ class _Recorder:
             raise ValueError(f"{changed!r} cannot be given to {new.state.effect!r}")
         new.state = changed
 
+    async def write_scripts(self) -> None:
+        """Gives JS effects their states, in the batch and before it looks for the automation of the effects.
+
+        REAPER takes such a state only in the text of a track, and giving a track that loads all its
+        effects again. So another track gets the effect alone, which then moves to where the old one was.
+        It keeps its GUID, its automation and all else the text tells.
+        """
+        r = self._project._raw
+        for new in self._states:
+            if not new.state.is_script or (new.state == new.before and not new.depends):
+                continue
+            index, track = await self.effect_index(new.effect), new.effect.track._existing()
+            (_, text), (_, again) = await asyncio.gather(*(r.GetTrackStateChunk(track, False) for _ in range(2)))
+            lines = effect_lines(text, new.effect._guid)
+            if new.depends:
+                if read_script(lines) != new.text:
+                    raise _Conflict
+                if text == again:  # else another effect of the track never gives the same text twice
+                    (await self._batch.expect(text)).GetTrackStateChunk(track, False)
+                if new.state == new.before:
+                    continue
+            effect = "\n".join(with_script(lines, new.state.data.decode()))
+            self.require.InsertTrackInProject(self._project_handle, 0, 0)
+            passing = self.require.GetTrack(self._project_handle, 0)
+            self.require.SetTrackStateChunk(passing, f"<TRACK\n<FXCHAIN\n{effect}\n>\n>", False)
+            self.require.TrackFX_GetFXName(passing, 0)  # fails when REAPER has not loaded it
+            handle = self.handle(new.effect.track)
+            self.require.TrackFX_Delete(handle, index)
+            self.require.TrackFX_CopyToTrack(passing, 0, handle, index, True)
+            self.require.DeleteTrack(passing)
+
     async def write_states(self) -> None:
         """Gives the effects their states, before the batch runs.
 
@@ -1140,6 +1173,8 @@ class _Recorder:
         it is a part of the batch.
         """
         for new in self._states:
+            if new.state.is_script:
+                continue
             index, key = await self.effect_index(new.effect), _state_key(new.state)
             track = self.handle(new.effect.track)
             if new.depends and new.state == new.before:

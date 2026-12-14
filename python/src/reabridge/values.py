@@ -225,6 +225,11 @@ class EffectState:
     effect: str  # the effect's own name, such as "VST3i: Surge XT (Surge Synth Team)"
     data: bytes
 
+    @property
+    def is_script(self) -> bool:
+        """Whether it is of a JS effect."""
+        return self.effect.startswith("JS:")
+
     def __post_init__(self) -> None:
         check_text("effect", self.effect)
         if not isinstance(self.data, bytes) or not self.data:

@@ -605,6 +605,62 @@ def test_parameters_taken_late_are_in_the_undo_history(monkeypatch):
     run(test)
 
 
+@pytest.mark.parametrize("master", [False, True])
+def test_js_effects_give_and_take_their_state(master):
+    async def test(project):
+        async with project.edit("add") as edit:
+            track = edit.add_track("js")
+            source, eq = edit.add_effect(track, "JS: Channel Mapper-Downmixer (Cockos)"), edit.add_effect(track, "ReaEQ")
+        if master:  # the library adds no effects there
+            for fx in await (await project.master()).effects():
+                await project._raw.TrackFX_Delete((await project.master())._handle, 0)
+            for name in ("JS: Channel Mapper-Downmixer (Cockos)", "JS: 3-Band EQ", "ReaComp"):
+                await project._raw.TrackFX_AddByName((await project.master())._handle, name, False, -1)
+            track = await project.master()
+            target, low, last = await track.effects()
+        else:
+            async with project.edit("add") as edit:
+                target, low = edit.add_effect(track, "JS: Channel Mapper-Downmixer (Cockos)"), edit.add_effect(track, "JS: 3-Band EQ")
+        effects = await track.effects()
+        async with project.edit("turn") as edit:
+            edit.set_parameter(source, "Volume 2", 0.25)
+            edit.change_automation(low, "Low (dB)", lambda _: [Point(0, 0.2), Point(4, 0.8)])
+        state, before = await source.state(), await target.state()
+        assert state.effect == before.effect and state != before and b"<JS_SER" in state.data
+
+        async def values(effect):
+            return [round(p.value, 4) for p in await effect.parameters()]
+
+        assert await values(target) != await values(source)
+        async with project.edit("copy the state") as edit:
+            edit.set_state(target, state)
+            edit.change_state(low, lambda s: replace(s, data=s.data.replace(b" 200 0 2000 ", b" 250 -4 3000 ")))
+            edit.change_automation(low, "High (dB)", lambda _: [Point(0, 0.6)])
+        assert await target.state() == state and await values(target) == await values(source)
+        assert await track.effects() == effects
+        assert b" 250 -4 3000 " in (await low.state()).data and b"\n" not in (await low.state()).data
+        assert [round(p.value, 6) for p in await low.automation("Low (dB)")] == [0.2, 0.8]
+        assert [round(p.value, 6) for p in await low.automation("High (dB)")] == [0.6]
+        assert await names(project) == ["js"]
+        assert await project.undo() == "copy the state"
+        assert await target.state() == before and await low.automation("High (dB)") == []
+        assert await project.redo() == "copy the state"
+        assert await target.state() == state and await track.effects() == effects
+        with pytest.raises(ValueError, match="not one of a JS effect"):
+            async with project.edit("bad") as edit:
+                edit.change_state(low, lambda s: replace(s, data=b"0 0\n>\n<TRACK"))
+        if not master:
+            async with project.edit("new") as edit:
+                new = edit.add_effect(track, "JS: Channel Mapper-Downmixer (Cockos)")
+                edit.set_state(new, state)
+            assert await new.state() == state
+        else:
+            for _ in effects:
+                await project._raw.TrackFX_Delete(track._handle, 0)
+
+    run(test)
+
+
 def test_effects_without_a_state_take_parameters():
     async def test(project):
         async with project.edit("add") as edit:
