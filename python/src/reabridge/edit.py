@@ -14,6 +14,7 @@ from typing import Any
 import capnp
 
 from . import files, raw
+from .automation import ENVELOPES, Envelope, Point, check_points, read_envelope, scaled, write_envelope
 from .layout import Layout, Place, place_of
 from .project import ATTEMPTS, CUSTOM_COLOR, MAX_STATE, STATE_KEYS, Effect, Item, ItemMidi, MasterTrack, MidiItem, Project, Track, read_midi
 from .sends import MAX_CHANNELS, Routing, Send, SendInReaper, read_routing
@@ -38,6 +39,7 @@ from .values import (
 NoteChange = Callable[[list[Note]], Iterable[Note]]
 ControllerChange = Callable[[list[Controller]], Iterable[Controller]]
 SendChange = Callable[[list[Send]], Iterable[Send]]
+PointChange = Callable[[list[Point]], Iterable[Point]]
 StateChange = Callable[[EffectState], EffectState]
 
 PATIENCE = 0.5  # seconds an effect that processes sound has to take a state or a parameter
@@ -429,6 +431,34 @@ class Edit:
         if effect in self._parameters_set and effect in self._states_set:
             raise ValueError("set the parameters and the state of an effect in separate edits")
 
+    # Automation
+
+    def change_automation(self, of: Track | MasterTrack | Effect, name: str, change: PointChange) -> None:
+        """Replaces how something moves in time by what change returns when given the present points.
+
+        name is "volume" in dB, "pan" or "muted", 1 or 0, of a track, or a parameter of an effect, from 0 to 1.
+        Before the first point its value applies too. Without points, the fader or the parameter applies
+        alone again. As with change_notes, change may be called more than once and must depend on its
+        argument only.
+
+            edit.change_automation(drums, "volume", lambda _: [Point(96, 0, shape="hold"), Point(100, -inf)])
+            edit.change_automation(reverb, "Wet", lambda points: [*points, Point(64, 0.2), Point(72, 0.6)])
+        """
+        self._check(of, (Track, MasterTrack, Effect))
+        if isinstance(of, Effect):
+            if of._guid is None:
+                raise ValueError("an effect's parameters are known only once it is there: automate them in another edit")
+            check_text("name", name)
+        elif name not in ENVELOPES:
+            raise ValueError(f"the automation of a track is one of {list(ENVELOPES)}, not {name!r}")
+        elif of._guid is None:
+            raise ValueError("automate a track in an edit after the one that adds it")
+
+        async def apply(r: _Recorder) -> None:
+            await r.change_automation(of, name, change)
+
+        self._changes.append(apply)
+
     # The project
 
     def set_tempo(self, tempo: Tempo) -> None:
@@ -492,6 +522,7 @@ class Edit:
                 for change in self._changes:
                     await change(recorder)
                 recorder.write_midi()
+                await recorder.write_automation()
                 await recorder.write_sends()
                 try:
                     await recorder.write_parameters()
@@ -521,6 +552,14 @@ class _NewMidi:
     before: ItemMidi
     notes: list[Note]
     controllers: list[Controller]
+
+
+@dataclass
+class _NewAutomation:
+    of: Track | MasterTrack | Effect
+    name: str
+    before: Envelope
+    points: list[Point]
 
 
 class _Conflict(Exception):
@@ -572,6 +611,7 @@ class _Recorder:
         self._sends: dict[Track, list[Send]] = {}  # of the tracks whose sends this edit changes
         self._effects: list[tuple[Track, list[Effect]]] = []
         self._midi: list[_NewMidi] = []
+        self._automation: list[_NewAutomation] = []
         self._parameters: list[_NewParameters] = []
         self._block_open = False  # by write_parameters, and not closed by the batch yet
         self._states: list[_NewState] = []
@@ -913,15 +953,12 @@ class _Recorder:
     async def set_parameter(self, effect: Effect, name: str, value: float) -> None:
         parameters = await effect.parameters()
         names = [parameter.name for parameter in parameters]
-        if names.count(name) != 1:
-            problem = "no parameter" if name not in names else "more than one parameter"
-            raise ValueError(f"the effect has {problem} named {name!r}; it has {names}")
+        index = effect._find_parameter(names, name)
         await self.effect_index(effect)
         new = next((known for known in self._parameters if known.effect == effect), None)
         if new is None:
             new = _NewParameters(effect, {})
             self._parameters.append(new)
-        index = names.index(name)
         new.values[index] = value
         new.changed = any(parameters[i].value != v for i, v in new.values.items())
 
@@ -1141,6 +1178,38 @@ class _Recorder:
                 message, *data = new.encode()
                 self.require.MIDI_InsertCC(before.take, False, new.muted, place, message, new.channel - 1, *data)
                 self.require.MIDI_SetCCShape(before.take, index, SHAPES[new.shape][1], new.tension, True)
+
+    # Automation
+
+    async def change_automation(self, of: Track | MasterTrack | Effect, name: str, change: PointChange) -> None:
+        new = next((known for known in self._automation if known.of == of and known.name == name), None)
+        if new is None:
+            before = await read_envelope(of, name)
+            if isinstance(of, Effect):
+                await self.effect_index(of)
+            else:
+                self.handle(of)
+            if before.chunk is not None:
+                (await self._batch.expect(before.chunk)).GetEnvelopeStateChunk(before.get(self.check, False), False)
+            new = _NewAutomation(of, name, before, before.points)
+            self._automation.append(new)
+        changed = list(change(list(new.points)))
+        check_points(changed, "parameter" if isinstance(of, Effect) else name)
+        new.points = sorted(changed, key=lambda point: point.position)
+
+    async def write_automation(self) -> None:
+        for new in self._automation:
+            if new.points and self.tempo_set:
+                raise ValueError("change automation and set the tempo in separate edits")
+            if new.points == new.before.points and new.before.active == bool(new.points):
+                continue
+            times = await self._project._read(
+                lambda r, project: [r.TimeMap2_QNToTime(project, point.position) for point in new.points]
+            )
+            values = await scaled(
+                self._project, new.before.scaling, [new.before.to_raw(point.value) for point in new.points]
+            )
+            write_envelope(self._batch, new.before, list(zip(times, values, new.points)))
 
     # The project
 

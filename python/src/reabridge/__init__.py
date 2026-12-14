@@ -17,6 +17,7 @@ which offers none of these guarantees.
 """
 
 from . import raw
+from .automation import Point
 from .edit import Edit
 from .project import AudioItem, Effect, Item, MasterTrack, MidiItem, Project, Track, connect
 from .sends import Send
@@ -36,6 +37,7 @@ __all__ = [
     "MasterTrack",
     "MidiItem",
     "Note",
+    "Point",
     "Project",
     "Send",
     "Tempo",

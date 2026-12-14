@@ -9,7 +9,7 @@ from dataclasses import replace
 import pytest
 
 import reabridge
-from reabridge import Audio, AudioItem, Controller, Effect, EffectState, Error, MidiItem, Note, Send, Tempo
+from reabridge import Audio, AudioItem, Controller, Effect, EffectState, Error, MidiItem, Note, Point, Send, Tempo
 
 HOST = os.environ.get("REABRIDGE_HOST", reabridge.raw.client.DEFAULT_HOST)
 PORT = int(os.environ.get("REABRIDGE_PORT", reabridge.raw.client.DEFAULT_PORT))
@@ -1225,5 +1225,108 @@ def test_pitch_bend_is_heard(tmp_path, at_reaper):
         assert pitch(0.1, 0.9) == pytest.approx(0, abs=0.1)
         assert 0.5 < pitch(1.4, 1.6) < 1.5
         assert pitch(2.1, 3.9) == pytest.approx(2, abs=0.1)
+
+    run(test)
+
+
+def test_automates_tracks_and_effects():
+    def close_points(found, expected):
+        return len(found) == len(expected) and all(
+            (math.isclose(a.value, b.value, abs_tol=1e-4) or a.value == b.value)
+            and math.isclose(a.position, b.position, abs_tol=1e-6)
+            and (a.shape, round(a.tension, 4)) == (b.shape, b.tension)
+            for a, b in zip(found, expected)
+        )
+
+    async def test(project):
+        track, _ = await add_melody(project)
+        async with project.edit("add") as edit:
+            edit.set_tempo(Tempo(90))
+            effect = edit.add_effect(track, "ReaSynth")
+            other = edit.add_effect(track, "ReaComp")
+        master = await project.master()
+        points = {
+            "volume": [Point(0, 12), Point(1, 0, "hold"), Point(1, -6.5, "bezier", 0.25), Point(8, -100), Point(9, -math.inf)],
+            "pan": [Point(0, -1), Point(2, 0.5, "slow start and end"), Point(4, 0)],
+            "muted": [Point(0, 0, "hold"), Point(4, 1, "hold")],
+        }
+        both = [(of, name) for of in (track, master) for name in points if of is track or name != "muted"]
+        for of, name in both:
+            assert await of.automation(name) == []
+        with pytest.raises(ValueError, match="no automation named 'muted'"):
+            await master.automation("muted")
+        assert await effect.automation("Attack") == []
+        async with project.edit("automate") as edit:
+            for name in points:
+                edit.change_automation(track, name, lambda _, name=name: reversed(points[name][::-1]))
+                if name != "muted":
+                    edit.change_automation(master, name, lambda _, name=name: points[name])
+            edit.change_automation(effect, "Attack", lambda _: [Point(1, 0.25, "fast start"), Point(3, 1)])
+            edit.change_automation(effect, "Attack", lambda known: [Point(0, 0, "fast end"), *known])
+            edit.change_automation(other, "Threshold", lambda _: [Point(0, 0.5)])
+        for of, name in both:
+            assert close_points(await of.automation(name), points[name]), (of, name, await of.automation(name))
+        attack = [Point(0, 0, "fast end"), Point(1, 0.25, "fast start"), Point(3, 1)]
+        assert close_points(await effect.automation("Attack"), attack)
+        assert close_points(await other.automation("Threshold"), [Point(0, 0.5)])
+
+        async with project.edit("change") as edit:
+            edit.change_automation(track, "volume", lambda known: [replace(p, value=p.value - 1) for p in known])
+            edit.change_automation(track, "pan", lambda _: [])
+            edit.change_automation(effect, "Attack", lambda _: [])
+        assert close_points(await track.automation("volume"), [replace(p, value=p.value - 1) for p in points["volume"]])
+        assert await track.automation("pan") == await effect.automation("Attack") == []
+        assert await project.undo() == "change"
+        assert close_points(await effect.automation("Attack"), attack)
+        assert await project.undo() == "automate"
+        assert await track.automation("volume") == await effect.automation("Attack") == []
+
+        async with project.edit("nothing") as edit:
+            for what, name, value, match in (
+                (track, "width", 0, "is one of"), (track, "pan", 1.5, "between"), (effect, "Attack", -0.1, "between")
+            ):
+                with pytest.raises(ValueError, match=match):
+                    async with project.edit("wrong") as wrong:
+                        wrong.change_automation(what, name, lambda _, value=value: [Point(0, value)])
+        with pytest.raises(ValueError, match="no parameter"):
+            async with project.edit("wrong") as wrong:
+                wrong.change_automation(effect, "Nothing", lambda _: [])
+
+    run(test)
+
+
+def test_automation_is_heard(tmp_path, at_reaper):
+    async def loudness(project, name):
+        """In dB, on the left and the right, at a position."""
+        path = tmp_path / name
+        await project.render(at_reaper(path))
+        with wave.open(str(path)) as audio:
+            rate, data = audio.getframerate(), audio.readframes(audio.getnframes())
+        samples = [int.from_bytes(data[i : i + 3], "little", signed=True) for i in range(0, len(data), 3)]
+
+        def at(position):
+            part = samples[int(position * rate / 2) * 2 :][: rate // 20 * 2]
+            return [20 * math.log10(max(map(abs, part[side::2])) / 2**23 + 1e-9) for side in (0, 1)]
+
+        return at
+
+    async def test(project):
+        async with project.edit("add") as edit:
+            track = edit.add_track("synth")
+            edit.add_effect(track, "ReaSynth")
+            edit.add_midi_item(track, start=0, length=8, notes=[Note(0, 8, 69)])
+        before = await loudness(project, "plain.wav")
+        async with project.edit("automate") as edit:
+            edit.change_automation(
+                track, "volume", lambda _: [Point(2, 0), Point(4, -20), Point(6, -20, "hold"), Point(7, -math.inf)]
+            )
+            edit.change_automation(track, "pan", lambda _: [Point(1, 0, "hold"), Point(1.5, 1, "hold"), Point(2, 0)])
+        after = await loudness(project, "automated.wav")
+        assert after(0.5) == pytest.approx(before(0.5), abs=0.1)
+        assert after(1.6)[0] < -100 and after(1.6)[1] == pytest.approx(before(1.6)[1], abs=0.1)
+        assert -18 < after(3)[0] - before(3)[0] < -2
+        for position in (4.5, 6.8):
+            assert after(position) == pytest.approx([each - 20 for each in before(position)], abs=0.2)
+        assert max(after(7.1)) < -100 < min(before(7.1))
 
     run(test)

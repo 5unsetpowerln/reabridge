@@ -73,6 +73,10 @@ the user is not working in one.
 of a numbered controller, of the pitch bend or of the pressure, and its `shape` says how it goes on to the
 next one. How far a full bend goes is set in the instrument. `MidiItem.controllers()` reads them.
 
+`edit.change_automation()` writes what moves in time over the project: the volume, pan or mute of a track,
+or a parameter of an effect, as `Point(position, value)`s with the shape of the way to the next one.
+`Track.automation("volume")` and `Effect.automation("Wet")` read them.
+
 `AudioItem.audio()` tells which file an item plays, from where in it, how fast and how loud, so a
 program can open the file itself. `project.master()` is the master track.
 

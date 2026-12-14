@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 import capnp
 
 from . import files, raw
+from .automation import Point, read_envelope
 from .sends import Send, read_routing
 from .values import (
     SHAPES,
@@ -96,6 +97,14 @@ class _AnyTrack(_Object):
         """The effects on the track, in the order the sound passes them."""
         guids = await self._project._effect_guids(self._existing())
         return [Effect(self, guid) for guid in guids]
+
+    async def automation(self, name: str) -> list[Point]:
+        """How the "volume" in dB, the "pan" or "muted", 1 or 0, moves in time, from the first point to the last.
+
+        The volume adds to the one of the fader. Points are given also when the user has bypassed
+        them. Those in automation items are not among them.
+        """
+        return (await read_envelope(self, name)).points
 
 
 class MasterTrack(_AnyTrack):
@@ -240,6 +249,17 @@ class Effect:
             seen[name] += 1
             parameters.append(EffectParameter(name if seen[name] == 1 else f"{name} ({seen[name]})", value, text))
         return parameters
+
+    @staticmethod
+    def _find_parameter(names: list[str], name: str) -> int:
+        if names.count(name) != 1:
+            problem = "no parameter" if name not in names else "more than one parameter"
+            raise ValueError(f"the effect has {problem} named {name!r}; it has {names}")
+        return names.index(name)
+
+    async def automation(self, name: str) -> list[Point]:
+        """How a parameter moves in time, from 0 to 1, as Track.automation() gives it."""
+        return (await read_envelope(self, name)).points
 
     async def state(self) -> EffectState:
         """All settings of the effect. Only VST and CLAP effects give them, and not all of those do."""
