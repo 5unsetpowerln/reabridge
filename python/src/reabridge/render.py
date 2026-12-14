@@ -25,8 +25,10 @@ if TYPE_CHECKING:
 _A_COPY = 0  # the option of Main_SaveProjectEx
 _NO_WAIT_MINIMIZED = -2  # the timeout of ExecProcess
 _WAV_24_BIT = "ZXZhdxgAAQ=="
+_WAIT_FOR_EFFECTS = 16 << 16
 _MASTER_MIX = {
-    "RENDER_SETTINGS": 0.0,
+    "RENDER_SETTINGS": float(_WAIT_FOR_EFFECTS),
+    "RENDER_DELAY": 2.0,  # seconds; amplifier simulations that prepare in the background took less than one
     "RENDER_BOUNDSFLAG": 1.0,  # the entire project
     "RENDER_CHANNELS": 2.0,
     "RENDER_SRATE": 0.0,  # the project's

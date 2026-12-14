@@ -96,7 +96,7 @@ undoing such an edit may not bring the old values back.
 `project.render()` saves a copy in the folder `reabridge` of REAPER's resource directory, and starts another
 REAPER that renders the copy and ends. The one in use keeps its windows and goes on working. The other
 one loads the effects first, which takes some seconds with large instruments, and needs the memory for
-them again. On Windows its windows stay out of sight, on a desktop of their own; when one of them waits for
+them again. It waits two more seconds before it starts, as some effects are not ready when they are loaded. On Windows its windows stay out of sight, on a desktop of their own; when one of them waits for
 an answer, the call fails after a minute and tells what it says. REAPER lists the copy among the recent
 projects.
 
