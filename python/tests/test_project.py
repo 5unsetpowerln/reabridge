@@ -248,6 +248,11 @@ def test_moves_tracks_only_in_front(tmp_path, at_reaper):
                     async with back.edit("move") as edit:
                         edit.move_track(b, before=a)
                 assert await names(back) == ["a", "b"]
+                async with back.edit("add an item") as edit:
+                    edit.add_midi_item(a, start=0, length=1)
+                with pytest.raises(Error, match="in front"):
+                    async with back.edit("freeze") as edit:
+                        edit.freeze(a)
                 async with back.edit("add to a folder") as edit:
                     edit.add_track("c", into=b)
                 assert await tree(back) == ["a", "b", "b/c"]
@@ -1041,5 +1046,108 @@ def test_sends_carry_the_sound(tmp_path, at_reaper):
             edit.change_sends(middle, lambda sends: [replace(s, from_channel=3, channels=1, volume_db=-6) for s in sends])
         soft = await loudest(project, "one.wav")
         assert soft == (pytest.approx(left * 10 ** (-6 / 20), rel=0.01),) * 2
+
+    run(test)
+
+
+def test_freezes_and_unfreezes_tracks():
+    async def contents(tracks):
+        return [([await each.read() for each in await track.items()], len(await track.effects())) for track in tracks]
+
+    async def test(project):
+        track, item = await add_melody(project)
+        async with project.edit("add") as edit:
+            edit.set_track(track, volume_db=-6, channels=4)
+            synth = edit.add_effect(track, "ReaSynth")
+            bus, folder = edit.add_track("bus"), edit.add_track("folder")
+            inside = edit.add_track("inside", into=folder)
+            edit.add_midi_item(inside, start=0, length=2, notes=[Note(0, 1, 60)])
+            edit.change_sends(track, lambda _: [Send(bus, from_channel=3)])
+        tracks = await project.tracks()
+        before, sends = await contents(tracks), await track.sends()
+        await project._raw.SetMediaTrackInfo_Value(bus._handle, "I_SELECTED", 1.0)
+        (short,) = await inside.items()
+        await project._raw.SetMediaItemSelected(short._handle, True)
+        await project._raw.Main_OnCommand(40290, 0)  # the time selection, to the selected item
+        assert (await project._raw.GetSet_LoopTimeRange(False, False, False))[1] == pytest.approx(1)
+
+        async with project.edit("freeze") as edit:
+            edit.freeze(track)
+            edit.freeze(inside)
+        state = await track.read()
+        assert state.frozen and state.volume_db == pytest.approx(-6)
+        assert not (await bus.read()).frozen
+        (recording,) = await track.items()
+        assert isinstance(recording, AudioItem)
+        place = await recording.read()
+        assert place.start == pytest.approx(4) and place.length >= 8
+        assert await track.effects() == [] and await track.sends() == sends
+        selected = [await project._raw.GetMediaTrackInfo_Value(each._handle, "I_SELECTED") for each in tracks]
+        assert selected == [0, 1, 0, 0]
+        assert await project.undo() == "freeze"
+        assert await contents(tracks) == before
+        assert await project.redo() == "freeze"
+
+        async with project.edit("unfreeze") as edit:
+            edit.unfreeze(track)
+            edit.unfreeze(inside)
+        assert await contents(tracks) == before and not (await track.read()).frozen
+        assert close(await item.notes(), MELODY) and len(await synth.parameters()) > 0
+
+        # A folder and a bus take in what they get from others.
+        async with project.edit("freeze both") as edit:
+            edit.freeze(bus)
+            edit.freeze(folder)
+        assert await track.sends() == [] and not (await inside.read()).main_send
+        async with project.edit("unfreeze both") as edit:
+            edit.unfreeze(bus)
+            edit.unfreeze(folder)
+        assert await contents(tracks) == before and await track.sends() == sends
+        await project._raw.Main_OnCommand(40635, 0)  # no time selection
+
+    run(test)
+
+
+def test_refuses_to_freeze_what_cannot_be():
+    async def test(project):
+        track, item = await add_melody(project)
+        async with project.edit("add") as edit:
+            bus, folder, empty = (edit.add_track(name) for name in ("bus", "folder", "empty"))
+            inside = edit.add_track("inside", into=folder)
+            edit.add_midi_item(inside, start=0, length=2)
+            edit.set_track(inside, main_send=False)
+            edit.change_sends(track, lambda _: [Send(bus, muted=True)])
+
+        async def refused(what, match):
+            async with asyncio.timeout(20):  # REAPER would show an error and wait
+                with pytest.raises((Error, ValueError), match=match):
+                    async with project.edit("freeze") as edit:
+                        edit.freeze(what)
+
+        for silent in (bus, folder, empty):
+            await refused(silent, "no items, or are muted")
+        async with project.edit("mute the item") as edit:
+            edit.set_item(item, muted=True)
+        await refused(track, "no items, or are muted")
+        async with project.edit("mute the track") as edit:
+            edit.set_item(item, muted=False)
+            edit.set_track(track, muted=True)
+        await refused(track, "no items, or are muted")
+        with pytest.raises(Error, match="is not frozen"):
+            async with project.edit("unfreeze") as edit:
+                edit.unfreeze(track)
+        with pytest.raises(ValueError, match="nothing else"):
+            async with project.edit("both") as edit:
+                edit.freeze(track)
+                edit.set_track(track, muted=False)
+        async with project.edit("new") as edit:
+            with pytest.raises(ValueError, match="after the one that adds it"):
+                edit.freeze(edit.add_track("new"))
+            edit.freeze(track)
+            with pytest.raises(ValueError, match="only once"):
+                edit.unfreeze(track)
+            edit._freezes.clear()
+        assert await project.undo() == "new"
+        assert await project.undo() == "mute the track"
 
     run(test)

@@ -65,16 +65,17 @@ class _AnyTrack(_Object):
         def record(r: raw.Reaper, _: raw.Call) -> list[raw.Call]:
             values = [
                 r.GetMediaTrackInfo_Value(track, key)
-                for key in ("D_VOL", "D_PAN", "B_MUTE", "I_SOLO", "I_CUSTOMCOLOR", "B_PHASE", "I_NCHAN", "B_MAINSEND")
+                for key in ("D_VOL", "D_PAN", "B_MUTE", "I_SOLO", "I_CUSTOMCOLOR", "B_PHASE", "I_NCHAN", "B_MAINSEND", "I_FREEZECOUNT")
             ]
             return [r.GetSetMediaTrackInfo_String(track, "P_NAME", "", False), *values]
 
-        (_, name), volume, pan, muted, soloed, color, inverted, channels, main_send = await self._project._read(record)
+        (_, name), volume, pan, muted, soloed, color, *rest = await self._project._read(record)
+        inverted, channels, main_send, freezes = rest
         shown = "default"
         if int(color) & CUSTOM_COLOR:
             shown = "#%02x%02x%02x" % tuple(await self._project._raw.ColorFromNative(int(color) & (CUSTOM_COLOR - 1)))
         return TrackState(
-            name, to_db(volume), pan, bool(muted), bool(soloed), shown, bool(inverted), int(channels), bool(main_send)
+            name, to_db(volume), pan, bool(muted), bool(soloed), shown, bool(inverted), int(channels), bool(main_send), bool(freezes)
         )
 
     async def effects(self) -> list[Effect]:

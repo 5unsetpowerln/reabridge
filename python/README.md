@@ -62,6 +62,13 @@ instrument with several outputs needs as many channels on its track, `edit.set_t
 and then `Send(kick, from_channel=3)` takes its second pair. Sends that would lead sound back to where it
 came from are refused.
 
+`edit.freeze(track)` replaces the items and effects of a track by a recording of them, so that they
+take no CPU, and `edit.unfreeze(track)` brings them back as they were; `TrackState.frozen` tells which it
+is. Volume, pan and sends still apply. Freezing a folder takes in the tracks in it. Like moving tracks
+it needs the project in front, and an edit that freezes does nothing else. REAPER plays the track through
+for it, which takes a while and holds up its window, and closes the windows of the effects: do it while
+the user is not working in one.
+
 `AudioItem.audio()` tells which file an item plays, from where in it, how fast and how loud, so a
 program can open the file itself. `project.master()` is the master track.
 

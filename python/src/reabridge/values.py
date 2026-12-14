@@ -120,6 +120,7 @@ class TrackState:
     polarity_inverted: bool
     channels: int
     main_send: bool  # whether its sound goes to the folder it is in, or to the master track outside of one
+    frozen: bool  # whether it plays a recording of its items and effects, as edit.freeze() makes it
 
 
 @dataclass(frozen=True)

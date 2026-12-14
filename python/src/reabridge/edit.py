@@ -40,6 +40,11 @@ StateChange = Callable[[EffectState], EffectState]
 PATIENCE = 0.5  # seconds an effect that processes sound has to take a state or a parameter
 SETTLED = 0.3  # seconds after which a state that did not change again is complete
 
+# Actions of REAPER, all on the selected tracks
+FREEZE_TO_STEREO = 41223
+FREEZE_TO_MULTICHANNEL = 40877
+UNFREEZE = 41644
+
 
 class Edit:
     """Changes to a project that REAPER makes together, as one step of its undo history.
@@ -61,6 +66,8 @@ class Edit:
         self._removed: list[Track | Item | Effect] = []
         self._parameters_set: list[Effect] = []
         self._states_set: list[Effect] = []
+        self._freezes: list[Track] = []
+        self._unfreezes: list[Track] = []
         self._state = "new"
 
     async def __aenter__(self) -> Edit:
@@ -71,7 +78,11 @@ class Edit:
 
     async def __aexit__(self, exception_type: Any, *_: Any) -> None:
         self._state = "done"
-        if exception_type is None and (self._changes or self._removals):
+        if exception_type is not None:
+            return
+        if (self._freezes or self._unfreezes) and (self._changes or self._removals):
+            raise ValueError("freeze and unfreeze tracks in an edit that changes nothing else")
+        if self._changes or self._removals or self._freezes or self._unfreezes:
             # Stopping halfway would leave the undo history of REAPER open, so a canceled edit is completed first.
             commit = asyncio.ensure_future(self._commit())
             try:
@@ -206,6 +217,35 @@ class Edit:
             await r.change_sends(track, change)
 
         self._changes.append(apply)
+
+    def freeze(self, track: Track) -> None:
+        """Replaces what a track plays and its effects by a recording of them, so that they take no CPU.
+
+        Its volume, pan and sends still apply, and can be changed. Freezing a folder or a track
+        others send to takes in what it gets from those, which then no longer goes there. The
+        recording is a file next to the project. Freezing a frozen track freezes it once more.
+
+        REAPER plays the whole track once for this, which holds up its window, and closes the
+        windows of the effects. It freezes tracks only in the project in front, and an edit that
+        freezes or unfreezes tracks can change nothing else.
+        """
+        self._check_freeze(track)
+        self._freezes.append(track)
+
+    def unfreeze(self, track: Track) -> None:
+        """Brings back the items, effects and sends a track had before it was last frozen.
+
+        They are the same as before, so objects that stood for them can be used again.
+        """
+        self._check_freeze(track)
+        self._unfreezes.append(track)
+
+    def _check_freeze(self, track: Track) -> None:
+        self._check(track, Track)
+        if track._guid is None:
+            raise ValueError("freeze a track in an edit after the one that adds it")
+        if track in self._freezes or track in self._unfreezes:
+            raise ValueError(f"{track!r} can be frozen or unfrozen only once in an edit")
 
     # Items
 
@@ -424,6 +464,8 @@ class Edit:
                     for removal in self._removals:
                         await removal(recorder)
                     recorder.write_folders()
+                    await recorder.write_freezes(self._freezes, self._unfreezes)
+                    recorder.write_selection()
                     await recorder.run()
                 except BaseException:
                     await recorder.restore_effects()
@@ -433,6 +475,7 @@ class Edit:
                 continue
             except capnp.KjException as e:
                 raise error_from(e) from None
+            await recorder.check_freezes()
             return
         raise Error("the project kept changing while it was being edited")
 
@@ -478,7 +521,8 @@ class _Recorder:
         self._layout: Layout | None = None
         self._folders_changed = False
         self._selected_before: list[tuple[Track, float]] = []
-        self._selected: list[tuple[Track, float]] | None = None  # the same, once tracks are moved
+        self._selected: list[tuple[Track, float]] | None = None  # the same, once this selects others
+        self._freeze_counts: dict[Track, float] = {}  # of the tracks to freeze and unfreeze, once that is done
         self.channels: dict[Track, int] = {}  # of tracks, as this edit sets them
         self.main_sends: dict[Track, bool] = {}
         self._routing: list[Routing] | None = None
@@ -583,26 +627,30 @@ class _Recorder:
         self._folders_changed = True
         if layout.tracks == before:
             return
-        if self._selected is None:
-            await self._check_in_front()
-            self._selected = self._selected_before
-        for each in before:
-            self.require.SetMediaTrackInfo_Value(self.handle(each), "I_SELECTED", float(each in moved))
+        await self._select(moved, before, "moves")
         self.require.ReorderSelectedTracks(index, 0)
 
-    async def _check_in_front(self) -> None:
-        """Makes sure that the project is in front, as REAPER moves the tracks selected there."""
+    async def _select(self, chosen: list[Track], tracks: list[Track], purpose: str) -> None:
+        """Selects the chosen ones of all tracks, until write_selection, for what REAPER does only to selected tracks."""
+        if self._selected is None:
+            await self._check_in_front(purpose)
+            self._selected = self._selected_before
+        for each in tracks:
+            self.require.SetMediaTrackInfo_Value(self.handle(each), "I_SELECTED", float(each in chosen))
+
+    async def _check_in_front(self, purpose: str) -> None:
+        """Makes sure that the project is in front, as REAPER takes the tracks selected there."""
         path = self._project.path
         tab = await files.find_tab(self._project._raw, path) if path else (0, "")
         _, in_front = await self._project._raw.EnumProjects(-1)
         if tab is None or in_front != tab[1]:
-            raise Error("REAPER moves tracks only in the project in front: have the user bring this one to the front")
+            raise Error(f"REAPER {purpose} tracks only in the project in front: have the user bring this one to the front")
         (await self._batch.expect(in_front)).EnumProjects(-1)
         first = self._selected_before[0][0] if self._selected_before else None
         if first:  # projects without a file have the same name
             (await self._batch.expect(first._guid)).GetTrackGUID(self.check.GetTrack(None, 0))
         elif await self._project._raw.CountTracks(None):
-            raise Error("REAPER moves tracks only in the project in front, which is another one")
+            raise Error(f"REAPER {purpose} tracks only in the project in front, which is another one")
 
     async def remove_track(self, track: Track) -> None:
         (await self._tracks()).remove(track)
@@ -610,8 +658,11 @@ class _Recorder:
         self.attempt.DeleteTrack(self.handle(track))
 
     def write_folders(self) -> None:
-        """Puts the folders and the selection right, after all that adds, moves and removes tracks."""
+        """Puts the folders right, after all that adds, moves and removes tracks."""
         self._write_depths()
+
+    def write_selection(self) -> None:
+        """Puts the selection back, after all that selects tracks."""
         if self._selected is not None:
             for track in self._layout.tracks:
                 before = next((selected for known, selected in self._selected if known == track), 0.0)
@@ -622,6 +673,67 @@ class _Recorder:
             for track, depth in zip(self._layout.tracks, self._layout.depths()):
                 self.require.SetMediaTrackInfo_Value(self.handle(track), "I_FOLDERDEPTH", float(depth))
             self._folders_changed = False
+
+    # Freezing
+
+    async def write_freezes(self, freezes: list[Track], unfreezes: list[Track]) -> None:
+        """Freezes first, as what is heard on the tracks is known from before the edit."""
+        for track in [*freezes, *unfreezes]:
+            layout = await self._tracks()
+            layout.index(track)
+            handle, step = self.handle(track), 1 if track in freezes else -1
+            count, channels = await self._project._read(
+                lambda r, _: [r.GetMediaTrackInfo_Value(handle, key) for key in ("I_FREEZECOUNT", "I_NCHAN")]
+            )
+            if step == 1:
+                await self._check_heard(track)
+            elif not count:
+                raise Error(f"{track!r} is not frozen")
+            await self._select([track], layout.tracks, "freezes and unfreezes")
+            action = UNFREEZE if step == -1 else FREEZE_TO_STEREO if channels <= 2 else FREEZE_TO_MULTICHANNEL
+            self.attempt.Main_OnCommandEx(action, 0, self._project_handle)
+            self._freeze_counts[track] = count + step
+
+    async def _check_heard(self, track: Track) -> None:
+        """Makes sure that anything is heard on a track, as REAPER otherwise shows an error and waits."""
+        layout = await self._tracks()
+        mutes = await self._project._read(
+            lambda r, _: [r.GetMediaTrackInfo_Value(each._existing(), "B_MUTE") for each in layout.tracks]
+        )
+        reached = [each for each, muted in zip(layout.tracks, mutes) if muted]
+        waiting = [track]
+        while waiting:
+            passed = waiting.pop()
+            if passed in reached:
+                continue
+            reached.append(passed)
+            handle = passed._existing()
+            items = await self._project._read_list(
+                lambda r, _: r.CountTrackMediaItems(handle),
+                lambda r, _, i: r.GetTrackMediaItem(handle, i),
+                lambda r, item: r.GetMediaItemInfo_Value(item, "B_MUTE"),
+            )
+            if not all(muted for _, muted in items):
+                return
+            for each in layout.tracks:
+                routing = await self._routing_of(each)
+                if (routing.main_send and layout.folder(each) == passed) or any(
+                    send.send.to == passed and not send.send.muted for send in routing.sends
+                ):
+                    waiting.append(each)
+        raise Error(f"{track!r} cannot be frozen: it and what is heard on it have no items, or are muted")
+
+    async def check_freezes(self) -> None:
+        """Raises an Error when REAPER did not freeze or unfreeze all, such as when the user canceled it."""
+        tracks = list(self._freeze_counts)
+        counts = await self._project._read(
+            lambda r, _: [r.GetMediaTrackInfo_Value(track._existing(), "I_FREEZECOUNT") for track in tracks]
+        ) if tracks else []
+        failed = [track for track, count in zip(tracks, counts) if count != self._freeze_counts[track]]
+        if failed:
+            if len(failed) < len(tracks):  # otherwise the edit is no step of the history
+                await self._project.undo()
+            raise Error(f"REAPER did not freeze or unfreeze {failed[0]!r}")
 
     # Sends
 
