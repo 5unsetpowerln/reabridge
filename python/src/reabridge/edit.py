@@ -69,6 +69,8 @@ class Edit:
         self._name = check_text("name", name)
         self._changes: list[Callable[[_Recorder], Awaitable[None]]] = []
         self._removals: list[Callable[[_Recorder], Awaitable[None]]] = []
+        # Those that need an effect or track this edit adds to be there
+        self._later: list[Callable[[_Recorder], Awaitable[None]]] = []
         self._added: set[int] = set()  # ids of the objects this edit adds
         self._removed: list[Track | Item | Effect] = []
         self._parameters_set: list[Effect] = []
@@ -440,7 +442,10 @@ class Edit:
     # Effects
 
     def add_effect(self, track: Track, name: str) -> Effect:
-        """Adds an effect or instrument at the end of a track's chain, by its name in REAPER."""
+        """Adds an effect or instrument at the end of a track's chain, by its name in REAPER.
+
+        The edit can give it a state, parameters and automation too, which takes effect once it is there.
+        """
         self._check(track, Track)
         if not check_text("name", name) or name.upper().startswith("FXADD:"):
             raise ValueError(f"{name!r} does not name an effect")
@@ -460,8 +465,6 @@ class Edit:
         until the effects have taken them.
         """
         self._check(effect, Effect)
-        if effect._guid is None:
-            raise ValueError("an effect's parameters are known only once it is there: set them in another edit")
         check_text("name", name)
         check_number("value", value, 0.0, 1.0)
         self._parameters_set.append(effect)
@@ -470,7 +473,7 @@ class Edit:
         async def change(r: _Recorder) -> None:
             await r.set_parameter(effect, name, value)
 
-        self._changes.append(change)
+        self._changes_of(effect).append(change)
 
     def set_state(self, effect: Effect, state: EffectState) -> None:
         """Gives an effect all its settings at once, as Effect.state() gave them for the same kind of effect."""
@@ -489,15 +492,13 @@ class Edit:
 
     def _set_state(self, effect: Effect, change: StateChange, depends: bool) -> None:
         self._check(effect, Effect)
-        if effect._guid is None:
-            raise ValueError("an effect takes a state only once it is there: set it in another edit")
         self._states_set.append(effect)
         self._check_not_both(effect)
 
         async def apply(r: _Recorder) -> None:
             await r.change_state(effect, change, depends)
 
-        self._changes.append(apply)
+        self._changes_of(effect).append(apply)
 
     def _check_not_both(self, effect: Effect) -> None:
         # A state holds the parameters too, and an effect may have other parameters with another state.
@@ -519,18 +520,14 @@ class Edit:
         """
         self._check(of, (Track, MasterTrack, Effect))
         if isinstance(of, Effect):
-            if of._guid is None:
-                raise ValueError("an effect's parameters are known only once it is there: automate them in another edit")
             check_text("name", name)
         elif name not in ENVELOPES:
             raise ValueError(f"the automation of a track is one of {list(ENVELOPES)}, not {name!r}")
-        elif of._guid is None:
-            raise ValueError("automate a track in an edit after the one that adds it")
 
         async def apply(r: _Recorder) -> None:
             await r.change_automation(of, name, change)
 
-        self._changes.append(apply)
+        self._changes_of(of).append(apply)
 
     # The project
 
@@ -571,6 +568,9 @@ class Edit:
     def _add(self, what: Track | Item | Effect) -> None:
         self._added.add(id(what))
 
+    def _changes_of(self, what: Track | MasterTrack | Effect) -> list[Callable[[_Recorder], Awaitable[None]]]:
+        return self._later if id(what) in self._added else self._changes
+
     def _check_open(self) -> None:
         if self._state != "open":
             raise ValueError("an edit can be changed only inside its async with block")
@@ -589,36 +589,57 @@ class Edit:
 
     async def _commit(self) -> None:
         for attempt in range(ATTEMPTS):
-            recorder = _Recorder(self._project, *await self._project._batch())
-            recorder.begin(self._name, block_later=bool(self._parameters_set))
+            first = None
             try:
-                for change in self._changes:
-                    await change(recorder)
-                recorder.write_midi()
-                await recorder.write_automation()
-                await recorder.write_sends()
-                try:
-                    await recorder.write_parameters()
-                    await recorder.write_states()
-                    for removal in self._removals:
-                        await removal(recorder)
-                    recorder.write_folders()
-                    await recorder.write_freezes(self._freezes, self._unfreezes)
-                    recorder.write_selection()
-                    await recorder.run()
-                except BaseException:
-                    await recorder.restore_effects()
-                    raise
-            except _Conflict:
-                await asyncio.sleep(0.01 * attempt)
-                continue
-            except capnp.KjException as e:
-                await self._project._show()
-                raise error_from(e) from None
+                recorder = first = await self._write(self._changes, self._removals, closes=not self._later)
+                if self._later:
+                    recorder = await self._write(self._later, [], opens=False)
+            except BaseException as e:
+                if first:
+                    await first.take_back()
+                if isinstance(e, _Conflict):
+                    await asyncio.sleep(0.01 * attempt)
+                    continue
+                if isinstance(e, capnp.KjException):
+                    await self._project._show()
+                    raise error_from(e) from None
+                raise
             await self._project._show()
             await recorder.check_freezes()
             return
         raise Error("the project kept changing while it was being edited")
+
+    async def _write(
+        self,
+        changes: list[Callable[[_Recorder], Awaitable[None]]],
+        removals: list[Callable[[_Recorder], Awaitable[None]]],
+        opens: bool = True,
+        closes: bool = True,
+    ) -> _Recorder:
+        """Makes changes in one batch, and in a block of the undo history that may begin before and end after it.
+
+        When this fails, all of the block is undone.
+        """
+        recorder = _Recorder(self._project, *await self._project._batch(), self._name)
+        recorder.begin(opens, closes, parameters=any(effect._guid is not None for effect in self._parameters_set))
+        try:
+            for change in changes:
+                await change(recorder)
+            recorder.write_midi()
+            await recorder.write_automation()
+            await recorder.write_sends()
+            await recorder.write_parameters()
+            await recorder.write_states()
+            for removal in removals:
+                await removal(recorder)
+            recorder.write_folders()
+            await recorder.write_freezes(self._freezes, self._unfreezes)
+            recorder.write_selection()
+            await recorder.run()
+        except BaseException:
+            await recorder.restore_effects()
+            raise
+        return recorder
 
 
 @dataclass(frozen=True)
@@ -673,8 +694,9 @@ class _Recorder:
     and that what the edit uses still exists.
     """
 
-    def __init__(self, project: Project, batch: raw.Batch, handle: raw.Call):
+    def __init__(self, project: Project, batch: raw.Batch, handle: raw.Call, name: str):
         self._project = project
+        self._name = name
         self._project_handle = handle
         self._batch = batch
         self.check = batch.check
@@ -696,15 +718,17 @@ class _Recorder:
         self._midi: list[_NewMidi] = []
         self._automation: list[_NewAutomation] = []
         self._parameters: list[_NewParameters] = []
-        self._block_open = False  # by write_parameters, and not closed by the batch yet
+        self._block_open = False  # before the batch, which has not closed it yet
+        self._closes = True
         self._states: list[_NewState] = []
         self._written: list[_NewState] = []
         self._explanations: list[tuple[raw.Call, Exception]] = []
 
-    def begin(self, name: str, block_later: bool) -> None:
-        """Begins the block of the undo history, unless write_parameters is to do that."""
-        self._name = name
-        if not block_later:
+    def begin(self, opens: bool, closes: bool, parameters: bool) -> None:
+        """Begins the block of the undo history, unless it is open or write_parameters is to do that."""
+        self._block_open = not opens
+        self._closes = closes
+        if opens and not parameters:
             self.attempt.Undo_BeginBlock2(self._project_handle)
         self._take_back(self._batch.recovery, self._project_handle)
 
@@ -715,8 +739,17 @@ class _Recorder:
         reaper.Undo_EndBlock2(handle, self._name, -1)
         reaper.Undo_DoUndo2(handle)
 
+    async def take_back(self) -> None:
+        """For when the block was undone after this had run."""
+        await self.restore_effects()
+        for what, _, _ in self._created:
+            what._guid = None
+            if not isinstance(what, Effect):
+                what._handle = None
+
     async def run(self) -> None:
-        self.attempt.Undo_EndBlock2(self._project_handle, self._name, -1)
+        if self._closes:
+            self.attempt.Undo_EndBlock2(self._project_handle, self._name, -1)
         try:
             await self._batch.run()
         except capnp.KjException as e:
@@ -1056,8 +1089,9 @@ class _Recorder:
             return
         async with self._project._processing_sound():
             batch, handle = await self._project._batch()
-            batch.attempt.Undo_BeginBlock2(handle)
-            self._take_back(batch.recovery, handle)
+            if not self._block_open:
+                batch.attempt.Undo_BeginBlock2(handle)
+                self._take_back(batch.recovery, handle)
             waits = []
             for new in self._parameters:
                 with contextlib.suppress(Error):  # it may give no state

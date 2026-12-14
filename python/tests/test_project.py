@@ -433,8 +433,6 @@ def test_effects_give_and_take_their_state():
             track = edit.add_track("eq")
             first, second = edit.add_effect(track, "ReaEQ"), edit.add_effect(track, "ReaEQ")
             synth = edit.add_effect(track, "ReaSynth")
-            with pytest.raises(ValueError, match="another edit"):
-                edit.set_state(first, EffectState("VST: ReaEQ (Cockos)", b"x"))
 
         async def gain(effect):
             return round((await effect.parameters())[1].value, 4)
@@ -476,6 +474,83 @@ def test_effects_give_and_take_their_state():
                 edit.set_state(first, default)
         with pytest.raises(ValueError, match="not empty"):
             EffectState(default.effect, b"")
+
+    run(test)
+
+
+def test_sets_up_an_effect_in_the_edit_that_adds_it():
+    async def test(project):
+        async def history():
+            return await project._raw.Undo_CanUndo2(None)
+
+        async with project.edit("a source") as edit:
+            source = edit.add_effect(edit.add_track("source"), "ReaEQ")
+        name = (await source.parameters())[1].name
+        async with project.edit("turn") as edit:
+            edit.set_parameter(source, name, 0.25)
+        state = await source.state()
+
+        async def gain(effect):
+            return round((await effect.parameters())[1].value, 4)
+
+        async def check():
+            track = (await project.tracks())[-1]
+            given, turned, changed = await track.effects()
+            assert await gain(given) == 0.25 and await given.state() == state
+            assert await gain(turned) == 0.6 and await gain(changed) == 0.25
+            assert await turned.automation("Wet") == [Point(0, 0.5), Point(4, 1.0)]
+            assert [(p.position, round(p.value, 6)) for p in await track.automation("volume")] == [(2, -6)]
+            assert len(await track.items()) == 1 and (await track.read()).volume_db == pytest.approx(-3)
+
+        async with project.edit("another sound") as edit:
+            edit.set_parameter(source, name, 0.7)
+        other = await source.state()
+        assert await project.undo() == "another sound"
+        assert await source.state() == state != other
+
+        async with project.edit("all at once") as edit:
+            track = edit.add_track("new")
+            given = edit.add_effect(track, "ReaEQ")
+            turned, changed = edit.add_effect(track, "ReaEQ"), edit.add_effect(track, "ReaEQ")
+            edit.set_state(given, state)
+            edit.set_parameter(turned, name, 0.6)
+            edit.change_state(changed, lambda before: replace(before, data=state.data))
+            edit.change_automation(turned, "Wet", lambda _: [Point(0, 0.5), Point(4, 1.0)])
+            edit.change_automation(track, "volume", lambda _: [Point(2, -6.0)])
+            edit.set_track(track, volume_db=-3)
+            edit.add_midi_item(track, start=0, length=1, notes=[Note(0, 1, 60)])
+            edit.set_parameter(source, name, 0.4)
+        assert await (await project.tracks())[-1].effects() == [given, turned, changed]
+        await check()
+        assert await gain(source) == 0.4
+        assert await project.undo() == "all at once"
+        assert await names(project) == ["source"] and await gain(source) == 0.25 and await history() == "turn"
+        assert await project.redo() == "all at once"
+        await check()
+        assert await gain(source) == 0.4
+        assert await project.undo() == "all at once"
+
+        # What fails once the effect is there undoes all of the edit, and nothing else.
+        for fail in (
+            lambda edit, effect: edit.set_parameter(effect, "Nope", 0.5),
+            lambda edit, effect: edit.set_state(effect, replace(state, effect="VST: Other (Nobody)")),
+            lambda edit, effect: edit.change_state(effect, lambda _: None),
+        ):
+            with pytest.raises((ValueError, TypeError)):
+                async with project.edit("bad") as edit:
+                    edit.set_parameter(source, name, 0.9)
+                    effect = edit.add_effect(edit.add_track("bad"), "ReaEQ")
+                    fail(edit, effect)
+            with pytest.raises((ValueError, TypeError)):
+                async with project.edit("bad state") as edit:
+                    edit.change_state(source, lambda before: replace(before, data=other.data))
+                    fail(edit, edit.add_effect(edit.add_track("bad"), "ReaEQ"))
+            assert await source.state() == state
+            assert await names(project) == ["source"] and await gain(source) == 0.25 and await history() == "turn"
+            with pytest.raises(ValueError, match="does not exist"):
+                async with project.edit("late") as edit:
+                    edit.set_parameter(effect, name, 0.5)
+        assert await project.undo() == "turn"
 
     run(test)
 
