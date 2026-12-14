@@ -971,13 +971,23 @@ def test_reads_the_master_track():
         (effect,) = await master.effects()
         async with project.edit("wet") as edit:
             edit.set_parameter(effect, "Wet", 0.5)
-            with pytest.raises(TypeError):
-                edit.set_track(master, volume_db=-6)
+            for refused in ({"name": "x"}, {"main_send": False}, {"polarity_inverted": True}):
+                with pytest.raises(ValueError, match="the master track"):
+                    edit.set_track(master, **refused)
             with pytest.raises(TypeError):
                 edit.remove(master)
         async with project.edit("remove") as edit:
             edit.remove(effect)
         assert await master.effects() == []
+
+        before = await master.read()
+        changes = {"volume_db": -6.5, "pan": 0.25, "muted": True, "soloed": True, "color": "#102030", "channels": 4}
+        async with project.edit("set the master") as edit:
+            edit.set_track(master, **changes)
+        after = await master.read()
+        assert {name: getattr(after, name) for name in changes} == {**changes, "volume_db": pytest.approx(-6.5)}
+        assert await project.undo() == "set the master"
+        assert await master.read() == before
 
     run(test)
 

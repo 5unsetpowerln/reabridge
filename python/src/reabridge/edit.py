@@ -148,7 +148,7 @@ class Edit:
 
     def set_track(
         self,
-        track: Track,
+        track: Track | MasterTrack,
         *,
         name: str | None = None,
         volume_db: float | None = None,
@@ -164,8 +164,11 @@ class Edit:
 
         volume_db goes up to 12, and -inf is silence. color is like "#ff8000", or "default".
         channels is an even number. Without main_send, the track is heard only through its sends.
+        The master track takes all but a name, polarity_inverted and main_send.
         """
-        self._check(track, Track)
+        self._check(track, (Track, MasterTrack))
+        if isinstance(track, MasterTrack) and (name, polarity_inverted, main_send) != (None, None, None):
+            raise ValueError("the master track has no name and main_send, and REAPER cannot undo a change of its polarity")
         values: dict[str, float] = {}
         if name is not None:
             check_text("name", name)

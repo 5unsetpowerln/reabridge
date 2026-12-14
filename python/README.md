@@ -78,7 +78,8 @@ or a parameter of an effect, as `Point(position, value)`s with the shape of the 
 `Track.automation("volume")` and `Effect.automation("Wet")` read them.
 
 `AudioItem.audio()` tells which file an item plays, from where in it, how fast and how loud, so a
-program can open the file itself. `project.master()` is the master track.
+program can open the file itself. `project.master()` is the master track,
+whose volume `edit.set_track()` changes like that of others.
 
 `Effect.state()` gives all settings of a VST or CLAP effect as bytes, also those that are no
 parameters, and `edit.set_state()` puts them back, or into another effect of the same kind. A program

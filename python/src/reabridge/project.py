@@ -108,7 +108,7 @@ class _AnyTrack(_Object):
 
 
 class MasterTrack(_AnyTrack):
-    """The track all others go through. An edit can change its effects, but not the track itself."""
+    """The track all others go through. It is always there, and cannot be moved or removed."""
 
 
 class Track(_AnyTrack):
