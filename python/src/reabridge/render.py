@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from . import apart
@@ -33,18 +34,19 @@ _MASTER_MIX = {
 }
 
 
-async def render(project: Project, path: str | os.PathLike[str]) -> None:
-    path = check_path(path, ".wav")
-    directory, name = split_path(path)
-    name = name[: -len(".wav")]
-    if "$" in name:
+async def render(project: Project, paths: Sequence[str | os.PathLike[str]]) -> None:
+    files = [check_path(path, ".wav") for path in paths]
+    if len({file.lower() for file in files}) < len(files):
+        raise ValueError("two of the files are the same")
+    if any("$" in split_path(file)[1] for file in files):
         raise ValueError("REAPER would replace what follows a $ in the file name")
     r = project._raw
-    if await r.file_exists(path):  # REAPER would ask the user whether to overwrite it, and wait
-        raise Error(f"{path} already exists")
-    await make_directory_of(r, path)
+    for file in files:
+        if await r.file_exists(file):  # REAPER would ask the user whether to overwrite it, and wait
+            raise Error(f"{file} already exists")
+        await make_directory_of(r, file)
 
-    texts = {"RENDER_FILE": directory, "RENDER_PATTERN": name, "RENDER_FORMAT": _WAV_24_BIT}
+    texts = {**_destination(files[0]), "RENDER_FORMAT": _WAV_24_BIT}
     length, *before = await project._read(
         lambda r, handle: [
             r.GetProjectLength(handle),
@@ -61,9 +63,17 @@ async def render(project: Project, path: str | os.PathLike[str]) -> None:
     async with apart.start(r, lambda copy: _save_copy(project, copy, settings)) as (other, copy):
         await open_file(other, copy, create=False)
         await asyncio.sleep(_SECONDS_TO_PREPARE)
-        await other.Main_OnCommand(_RENDER_AS_SET_UP, 0)
-    if not await r.file_exists(path):
-        raise Error(f"REAPER did not write {path}")
+        for file in files:
+            for key, value in _destination(file).items():
+                await other.GetSetProjectInfo_String(None, key, value, True)
+            await other.Main_OnCommand(_RENDER_AS_SET_UP, 0)
+            if not await r.file_exists(file):
+                raise Error(f"REAPER did not write {file}")
+
+
+def _destination(file: str) -> dict[str, str]:
+    directory, name = split_path(file)
+    return {"RENDER_FILE": directory, "RENDER_PATTERN": name[: -len(".wav")]}
 
 
 async def _save_copy(project: Project, copy: str, settings: dict[str, tuple[str | float, str | float]]) -> None:

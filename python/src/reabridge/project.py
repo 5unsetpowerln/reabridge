@@ -415,10 +415,13 @@ class Project:
             if opened and not await self._raw.GetPlayState():
                 await self._raw.Audio_Quit()
 
-    async def render(self, path: str | os.PathLike[str]) -> None:
+    async def render(self, path: str | os.PathLike[str], *more: str | os.PathLike[str]) -> None:
         """Renders the whole project through the master track to a new 24-bit WAV file.
 
-        path is an absolute path on the machine REAPER runs on, where no file exists yet.
+        path is an absolute path on the machine REAPER runs on, where no file exists yet. With
+        more of them, it is rendered once to each, one after the other. The effects are loaded only
+        once, so instruments that vary what they play, such as MODO DRUM, sound different in each,
+        while the first is the same whenever it is rendered.
         Another REAPER is started to render a copy of the project as it is now, so the one in use
         can be worked with meanwhile, and the project changed. When the other one cannot write
         there it shows an error, and this waits until someone closes it, or on Windows, where
@@ -426,7 +429,7 @@ class Project:
         """
         from .render import render
 
-        await _translate(render(self, path))
+        await _translate(render(self, [path, *more]))
 
     async def _batch(self) -> tuple[raw.Batch, raw.Call]:
         """A batch, and the project to use in it.

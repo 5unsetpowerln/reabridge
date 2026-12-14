@@ -104,6 +104,10 @@ REAPER that renders the copy and ends. The one in use keeps its windows and goes
 one loads the effects first, which takes some seconds with large instruments, and needs the memory for
 them again. It waits two more seconds before it starts, as some effects are not ready when they are loaded.
 
+Instruments that vary each hit by chance, such as MODO DRUM, play the same whenever they are loaded anew,
+so rendering once again tells nothing about that. `project.render(first, second, third)` loads them once and
+renders to each file in turn, and they go on varying from one to the next.
+
 `connect(apart=True)` starts another REAPER too, and gives a new project in it, or with a path the project
 saved there. Try instruments and large changes there: a crash does not take the project of the user with
 it, and nothing appears in front of them.

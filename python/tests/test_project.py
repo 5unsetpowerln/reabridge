@@ -1303,9 +1303,13 @@ def test_renders_to_a_wav_file(tmp_path, at_reaper):
             await project.render(at_reaper(path))
         with pytest.raises(ValueError):
             await project.render("relative.wav")
+        with pytest.raises(ValueError, match="same"):
+            await project.render(at_reaper(tmp_path / "a.wav"), at_reaper(tmp_path / "a.wav"))
 
         others = [tmp_path / "it's at 50% & more.wav", tmp_path / "third.wav"]
         await asyncio.gather(*(project.render(at_reaper(other)) for other in others))  # each from its own copy
+        others += [tmp_path / "takes" / "1.wav", tmp_path / "2.wav"]
+        await project.render(*map(at_reaper, others[-2:]))  # both from one copy
         for other in others:
             with wave.open(str(other)) as audio:
                 assert any(audio.readframes(audio.getnframes()))
