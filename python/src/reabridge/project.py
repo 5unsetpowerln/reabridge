@@ -15,7 +15,21 @@ import capnp
 
 from . import files, raw
 from .sends import Send, read_routing
-from .values import Audio, EffectParameter, EffectState, Error, ItemState, Note, Tempo, TrackState, error_from, is_outdated, to_db
+from .values import (
+    SHAPES,
+    Audio,
+    Controller,
+    EffectParameter,
+    EffectState,
+    Error,
+    ItemState,
+    Note,
+    Tempo,
+    TrackState,
+    error_from,
+    is_outdated,
+    to_db,
+)
 
 if TYPE_CHECKING:
     from .edit import Edit
@@ -147,7 +161,11 @@ class Item(_Object):
 class MidiItem(Item):
     async def notes(self) -> list[Note]:
         """The notes of the item, from first to last."""
-        return sorted((await read_notes(self)).notes)
+        return sorted((await read_midi(self)).notes)
+
+    async def controllers(self) -> list[Controller]:
+        """The values of controllers, pitch bend and pressure in the item, from first to last."""
+        return [controller for _, controller in (await read_midi(self)).controllers if controller]
 
 
 class AudioItem(Item):
@@ -438,11 +456,12 @@ class Project:
 
 
 @dataclass
-class ItemNotes:
-    """The notes of an item as REAPER holds them. notes[i] is the note at index i."""
+class ItemMidi:
+    """What is in an item as REAPER holds it. notes[i] is the note at index i."""
 
     take: raw.Handle | raw.Call
     notes: list[Note]
+    controllers: list[tuple[float, Controller | None]]  # with their ticks, and None for other events among them
     hash: str | None  # None for an item that does not exist yet
     origin: float  # ticks at the start of the item
     ticks: float  # per quarter note
@@ -451,41 +470,56 @@ class ItemNotes:
         return self.origin + position * self.ticks
 
 
-async def read_notes(item: MidiItem) -> ItemNotes:
+async def read_midi(item: MidiItem) -> ItemMidi:
     handle, project = item._existing(), item._project
 
-    async def attempt() -> ItemNotes:
+    async def attempt() -> ItemMidi:
         take = await _midi_take(project._raw, handle)
         if take is None:
             raise Error("the item no longer holds notes")
         position = await project._raw.GetMediaItemInfo_Value(handle, "D_POSITION")
         (start,) = await project._read(lambda r, project: [r.TimeMap2_timeToQN(project, position)])
         (second,) = await project._read(lambda r, project: [r.TimeMap2_QNToTime(project, start + 1)])
-        _, count, _, _ = await project._raw.MIDI_CountEvts(take)
+        _, count, others, _ = await project._raw.MIDI_CountEvts(take)
 
         def record(r: raw.Reaper, project: raw.Call) -> list[raw.Call]:
             return [
                 r.GetMediaItemInfo_Value(handle, "D_POSITION"),
                 r.TimeMap2_QNToTime(project, start + 1),
                 r.MIDI_CountEvts(take),
-                r.MIDI_GetHash(take, True),
+                r.MIDI_GetHash(take, False),
                 # Through seconds, since MIDI_GetPPQPosFromProjQN takes the tempo of the project in front.
                 r.MIDI_GetPPQPosFromProjTime(take, position),
                 r.MIDI_GetPPQPosFromProjTime(take, second),
                 *(r.MIDI_GetNote(take, i) for i in range(count)),
+                *(r.MIDI_GetCC(take, i) for i in range(others)),
+                *(r.MIDI_GetCCShape(take, i) for i in range(others)),
             ]
 
-        same_position, same_second, (_, same_count, _, _), (_, hash_), origin, next_, *notes = await project._read(record)
-        if same_position != position or same_second != second or same_count != count:
+        same_position, same_second, (_, *counts, _), (_, hash_), origin, next_, *events = await project._read(record)
+        if same_position != position or same_second != second or counts != [count, others]:
             raise _Changed
         origin, next_ = round(origin, 6), round(next_, 6)  # seconds do not hold a quarter note exactly
         ticks = next_ - origin
-        return ItemNotes(
+        notes, messages, shapes = events[:count], events[count : count + others], events[count + others :]
+        return ItemMidi(
             take,
             [
                 # A note REAPER holds may begin before its item, when the item was trimmed.
-                _existing_note((begin - origin) / ticks, (end - begin) / ticks, pitch, velocity, channel + 1, muted)
+                _existing(
+                    Note,
+                    start=(begin - origin) / ticks,
+                    length=(end - begin) / ticks,
+                    pitch=pitch,
+                    velocity=velocity,
+                    channel=channel + 1,
+                    muted=muted,
+                )
                 for _, _, muted, begin, end, channel, pitch, velocity in notes
+            ],
+            [
+                (place, _controller((place - origin) / ticks, muted, message, channel + 1, first, second, shape, tension))
+                for (_, _, muted, place, message, channel, first, second), (_, shape, tension) in zip(messages, shapes)
             ],
             hash_,
             origin,
@@ -495,12 +529,27 @@ async def read_notes(item: MidiItem) -> ItemNotes:
     return await _retry(attempt)
 
 
-def _existing_note(start: float, length: float, pitch: int, velocity: int, channel: int, muted: bool) -> Note:
-    """A note as it is in REAPER, which may lie where a new one may not."""
-    note = object.__new__(Note)
-    for name, value in (("start", start), ("length", length), ("pitch", pitch), ("velocity", velocity), ("channel", channel), ("muted", muted)):
-        object.__setattr__(note, name, value)
-    return note
+def _existing(kind: type, /, **values: Any) -> Any:
+    """A value as it is in REAPER, which may lie where a new one may not."""
+    made = object.__new__(kind)
+    for name, value in values.items():
+        object.__setattr__(made, name, value)
+    return made
+
+
+def _controller(
+    start: float, muted: bool, message: int, channel: int, first: int, second: int, shape: int, tension: float
+) -> Controller | None:
+    what = {
+        0xB0: {"kind": first, "value": second},
+        0xD0: {"kind": "pressure", "value": first},
+        0xE0: {"kind": "pitch bend", "value": (second << 7 | first) - 8192},
+    }.get(message)
+    if what is None:
+        return None
+    name = next((name for name, (_, number) in SHAPES.items() if number == shape), "hold")
+    bend = tension if name == "bezier" else 0.0
+    return _existing(Controller, start=start, **what, channel=channel, shape=name, tension=bend, muted=muted)
 
 
 async def _midi_take(r: raw.Reaper, item: raw.Handle) -> raw.Handle | None:

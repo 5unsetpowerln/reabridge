@@ -69,6 +69,10 @@ it needs the project in front, and an edit that freezes does nothing else. REAPE
 for it, which takes a while and holds up its window, and closes the windows of the effects: do it while
 the user is not working in one.
 
+`edit.change_controllers()` writes what moves during a note: `Controller(start, kind, value)` is a value
+of a numbered controller, of the pitch bend or of the pressure, and its `shape` says how it goes on to the
+next one. How far a full bend goes is set in the instrument. `MidiItem.controllers()` reads them.
+
 `AudioItem.audio()` tells which file an item plays, from where in it, how fast and how loud, so a
 program can open the file itself. `project.master()` is the master track.
 

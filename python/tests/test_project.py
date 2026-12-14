@@ -9,7 +9,7 @@ from dataclasses import replace
 import pytest
 
 import reabridge
-from reabridge import Audio, AudioItem, Effect, EffectState, Error, MidiItem, Note, Send, Tempo
+from reabridge import Audio, AudioItem, Controller, Effect, EffectState, Error, MidiItem, Note, Send, Tempo
 
 HOST = os.environ.get("REABRIDGE_HOST", reabridge.raw.client.DEFAULT_HOST)
 PORT = int(os.environ.get("REABRIDGE_PORT", reabridge.raw.client.DEFAULT_PORT))
@@ -710,6 +710,11 @@ def test_edits_at_the_same_time_do_not_mix():
         lambda: Note(-1, 1, 60),
         lambda: Note(0, 0, 60),
         lambda: Note(math.nan, 1, 60),
+        lambda: Controller(0, 128, 1),
+        lambda: Controller(0, "pitch bend", 8192),
+        lambda: Controller(0, 1, -1),
+        lambda: Controller(0, 1, 1, shape="square"),
+        lambda: Controller(0, 1, 1, shape="linear", tension=0.5),
         lambda: Tempo(0),
         lambda: Tempo(120, 4, 3),
     ],
@@ -1149,5 +1154,76 @@ def test_refuses_to_freeze_what_cannot_be():
             edit._freezes.clear()
         assert await project.undo() == "new"
         assert await project.undo() == "mute the track"
+
+    run(test)
+
+
+def test_changes_controllers():
+    async def test(project):
+        track, item = await add_melody(project)
+        take = await project._raw.GetActiveTake(item._handle)
+        for place, message in ((0.0, 0xC0), (960.0, 0xC0), (960.0, 0xA0)):  # others, which are no Controllers
+            await project._raw.MIDI_InsertCC(take, False, False, place, message, 0, 5, 1)
+        bends = [
+            Controller(0, "pitch bend", -2400, shape="linear"),
+            Controller(0, 11, 100, channel=3, shape="slow start and end"),
+            Controller(1, "pitch bend", 8191, shape="bezier", tension=-0.5),
+            Controller(1, 64, 127, muted=True),
+            Controller(1.5, "pressure", 90),
+            Controller(2, "pitch bend", -8192, shape="fast start"),
+            Controller(2, "pitch bend", 0, shape="fast end"),
+        ]
+        async with project.edit("bend") as edit:
+            edit.change_controllers(item, lambda controllers: [*controllers, *reversed(bends[:5]), *bends[5:]])
+            edit.change_notes(item, lambda notes: notes[:2])
+
+        def same(found, expected):
+            key = lambda c: (round(c.start, 6), str(c.kind))
+            return sorted(map(key, found)) == sorted(map(key, expected)) and {
+                replace(c, start=round(c.start, 6), tension=round(c.tension, 6)) for c in found
+            } == set(expected)
+
+        found = await item.controllers()
+        assert same(found, bends) and [c.value for c in found[-2:]] == [-8192, 0]
+        assert close(await item.notes(), MELODY[:2])
+        assert (await project._raw.MIDI_CountEvts(take))[2] == 10
+
+        async with project.edit("softer") as edit:
+            edit.change_controllers(item, lambda found: [replace(c, value=50) if c.kind == 11 else c for c in found[1:]])
+        expected = [replace(c, value=50) if c.kind == 11 else c for c in found[1:]]
+        assert same(await item.controllers(), [replace(c, start=round(c.start, 6)) for c in expected])
+        assert (await project._raw.MIDI_CountEvts(take))[2] == 9
+        assert await project.undo() == "softer"
+        assert await item.controllers() == found
+        async with project.edit("new") as edit:
+            new = edit.add_midi_item(track, start=20, length=2, controllers=bends[:2])
+            edit.change_controllers(new, lambda controllers: [*controllers, bends[2]])
+            with pytest.raises(ValueError, match="after the end"):
+                edit.add_midi_item(track, start=20, length=2, controllers=[Controller(3, 1, 1)])
+        assert same(await new.controllers(), bends[:3])
+
+    run(test)
+
+
+def test_pitch_bend_is_heard(tmp_path, at_reaper):
+    async def test(project):
+        async with project.edit("add") as edit:
+            track = edit.add_track("synth")
+            edit.add_effect(track, "ReaSynth")
+            bends = [Controller(1, "pitch bend", 0, shape="linear"), Controller(2, "pitch bend", 8191)]
+            edit.add_midi_item(track, start=0, length=4, notes=[Note(0, 4, 69)], controllers=bends)
+        path = tmp_path / "bend.wav"
+        await project.render(at_reaper(path))
+        with wave.open(str(path)) as audio:
+            rate, data = audio.getframerate(), audio.readframes(audio.getnframes())
+        left = [int.from_bytes(data[i : i + 3], "little", signed=True) for i in range(0, len(data), 6)]
+
+        def pitch(start, end):  # in semitones from the first one
+            part = left[int(start * rate / 2) : int(end * rate / 2)]  # two quarter notes a second
+            return 12 * math.log2(sum(a < 0 <= b for a, b in zip(part, part[1:])) / (end - start) * 2 / 440)
+
+        assert pitch(0.1, 0.9) == pytest.approx(0, abs=0.1)
+        assert 0.5 < pitch(1.4, 1.6) < 1.5
+        assert pitch(2.1, 3.9) == pytest.approx(2, abs=0.1)
 
     run(test)

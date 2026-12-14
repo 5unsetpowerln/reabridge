@@ -94,6 +94,59 @@ class Note:
         check_integer("channel", self.channel, 1, 16)
 
 
+# How a value goes on to that of the next one, and what REAPER calls that in envelopes and in MIDI
+SHAPES = {"linear": (0, 1), "hold": (1, 0), "slow start and end": (2, 2), "fast start": (3, 3), "fast end": (4, 4), "bezier": (5, 5)}
+
+
+def check_shape(shape: str, tension: float) -> None:
+    if shape not in SHAPES:
+        raise ValueError(f"shape must be one of {list(SHAPES)}, not {shape!r}")
+    if check_number("tension", tension, -1.0, 1.0) and shape != "bezier":
+        raise ValueError(f"only the shape 'bezier' has a tension, not {shape!r}")
+
+
+@dataclass(frozen=True)
+class Controller:
+    """A value of a controller from a moment on. start is counted from the start of its item.
+
+    kind is the number of a controller, such as 1 for the modulation wheel, 11 for expression and
+    64 for the sustain pedal, with a value from 0 to 127. Or it is "pressure", also from 0 to 127, or
+    "pitch bend", from -8192 over 0, no bend, to 8191. How far that bends is set in the instrument,
+    and is two semitones in most. A value applies to the channel until the next one, also after
+    the item: go back to 0 at the end of a bend.
+
+    shape is how the value goes on to the next one of its kind: "hold" until there, "linear", "slow
+    start and end", "fast start", "fast end", or "bezier" with a tension from -1 to 1.
+    """
+
+    start: float
+    kind: int | str
+    value: int
+    channel: int = 1
+    shape: str = "hold"
+    tension: float = 0.0
+    muted: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "start", check_number("start", self.start, 0.0))
+        if self.kind == "pitch bend":
+            check_integer("value", self.value, -8192, 8191)
+        else:
+            if self.kind != "pressure":
+                if isinstance(self.kind, str):
+                    raise ValueError(f"kind must be a number, 'pitch bend' or 'pressure', not {self.kind!r}")
+                check_integer("kind", self.kind, 0, 119)
+            check_integer("value", self.value, 0, 127)
+        check_integer("channel", self.channel, 1, 16)
+        check_shape(self.shape, self.tension)
+
+    def encode(self) -> tuple[int, int, int]:
+        """The MIDI message, without the channel."""
+        if self.kind == "pitch bend":
+            return 0xE0, self.value + 8192 & 127, self.value + 8192 >> 7
+        return (0xD0, self.value, 0) if self.kind == "pressure" else (0xB0, self.kind, self.value)
+
+
 @dataclass(frozen=True)
 class Tempo:
     """Quarter notes per minute, and the time signature."""

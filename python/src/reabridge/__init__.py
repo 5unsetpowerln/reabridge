@@ -20,11 +20,12 @@ from . import raw
 from .edit import Edit
 from .project import AudioItem, Effect, Item, MasterTrack, MidiItem, Project, Track, connect
 from .sends import Send
-from .values import Audio, EffectParameter, EffectState, Error, ItemState, Note, Tempo, TrackState
+from .values import Audio, Controller, EffectParameter, EffectState, Error, ItemState, Note, Tempo, TrackState
 
 __all__ = [
     "Audio",
     "AudioItem",
+    "Controller",
     "Edit",
     "Effect",
     "EffectParameter",

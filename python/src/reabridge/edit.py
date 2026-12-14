@@ -15,10 +15,12 @@ import capnp
 
 from . import files, raw
 from .layout import Layout, Place, place_of
-from .project import ATTEMPTS, CUSTOM_COLOR, MAX_STATE, STATE_KEYS, Effect, Item, ItemNotes, MasterTrack, MidiItem, Project, Track, read_notes
+from .project import ATTEMPTS, CUSTOM_COLOR, MAX_STATE, STATE_KEYS, Effect, Item, ItemMidi, MasterTrack, MidiItem, Project, Track, read_midi
 from .sends import MAX_CHANNELS, Routing, Send, SendInReaper, read_routing
 from .values import (
+    SHAPES,
     SILENCE,
+    Controller,
     EffectState,
     Error,
     Note,
@@ -34,6 +36,7 @@ from .values import (
 )
 
 NoteChange = Callable[[list[Note]], Iterable[Note]]
+ControllerChange = Callable[[list[Controller]], Iterable[Controller]]
 SendChange = Callable[[list[Send]], Iterable[Send]]
 StateChange = Callable[[EffectState], EffectState]
 
@@ -249,14 +252,27 @@ class Edit:
 
     # Items
 
-    def add_midi_item(self, track: Track, *, start: float, length: float, notes: Iterable[Note] = (), name: str = "") -> MidiItem:
-        """Adds an item to hold notes, which start at or after its start and end by its end."""
+    def add_midi_item(
+        self,
+        track: Track,
+        *,
+        start: float,
+        length: float,
+        notes: Iterable[Note] = (),
+        controllers: Iterable[Controller] = (),
+        name: str = "",
+    ) -> MidiItem:
+        """Adds an item to hold notes and controllers, which start at or after its start and end by its end."""
         self._check(track, Track)
         check_number("start", start, 0.0)
         check_length("length", length)
         check_text("name", name)
-        initial = list(notes)
+        initial, bends = list(notes), list(controllers)
         _check_new_notes(initial, length)
+        _check_controllers(bends)
+        for controller in bends:
+            if controller.start > length:
+                raise ValueError(f"{controller} is after the end of its item, which is {length} long")
         item = MidiItem(self._project)
         self._add(item)
 
@@ -266,7 +282,7 @@ class Edit:
             take = r.require.GetActiveTake(handle)
             if name:
                 r.require.GetSetMediaItemTakeInfo_String(take, "P_NAME", name, True)
-            r.added_item(item, take, await r.ticks(), initial)
+            r.added_item(item, take, await r.ticks(), initial, bends)
 
         self._changes.append(change)
         return item
@@ -324,6 +340,25 @@ class Edit:
 
         async def apply(r: _Recorder) -> None:
             await r.change_notes(item, change)
+
+        self._changes.append(apply)
+
+    def change_controllers(self, item: MidiItem, change: ControllerChange) -> None:
+        """Replaces the controllers, pitch bends and pressures of an item by what change returns.
+
+        It is given the present ones, and as with change_notes, may be called more than once and
+        must depend on its argument only. Of those at the same moment, the later in the list is the
+        one that stays.
+
+            edit.change_controllers(item, lambda _: [
+                Controller(0, "pitch bend", -2400, shape="linear"),  # up into the note
+                Controller(0.15, "pitch bend", 0),
+            ])
+        """
+        self._check(item, MidiItem)
+
+        async def apply(r: _Recorder) -> None:
+            await r.change_controllers(item, change)
 
         self._changes.append(apply)
 
@@ -456,7 +491,7 @@ class Edit:
             try:
                 for change in self._changes:
                     await change(recorder)
-                await recorder.write_notes()
+                recorder.write_midi()
                 await recorder.write_sends()
                 try:
                     await recorder.write_parameters()
@@ -478,6 +513,14 @@ class Edit:
             await recorder.check_freezes()
             return
         raise Error("the project kept changing while it was being edited")
+
+
+@dataclass
+class _NewMidi:
+    item: MidiItem
+    before: ItemMidi
+    notes: list[Note]
+    controllers: list[Controller]
 
 
 class _Conflict(Exception):
@@ -528,7 +571,7 @@ class _Recorder:
         self._routing: list[Routing] | None = None
         self._sends: dict[Track, list[Send]] = {}  # of the tracks whose sends this edit changes
         self._effects: list[tuple[Track, list[Effect]]] = []
-        self._notes: list[tuple[MidiItem, ItemNotes, list[Note]]] = []
+        self._midi: list[_NewMidi] = []
         self._parameters: list[_NewParameters] = []
         self._block_open = False  # by write_parameters, and not closed by the batch yet
         self._states: list[_NewState] = []
@@ -1014,49 +1057,90 @@ class _Recorder:
         known, value = await self._project._raw.get_config_var_string("miditicksperbeat")
         return float(value) if known else 960.0
 
-    def added_item(self, item: MidiItem, take: raw.Call, ticks: float, notes: list[Note]) -> None:
-        self._notes.append((item, ItemNotes(take, [], None, 0.0, ticks), notes))
+    def added_item(
+        self, item: MidiItem, take: raw.Call, ticks: float, notes: list[Note], controllers: list[Controller]
+    ) -> None:
+        self._midi.append(_NewMidi(item, ItemMidi(take, [], [], None, 0.0, ticks), notes, controllers))
+
+    async def _midi_of(self, item: MidiItem) -> _NewMidi:
+        for known in self._midi:
+            if known.item is item or known.item == item:
+                return known
+        before = await read_midi(item)
+        (await self._batch.expect(before.hash)).MIDI_GetHash(before.take, False)
+        new = _NewMidi(item, before, before.notes, [each for _, each in before.controllers if each])
+        self._midi.append(new)
+        return new
 
     async def change_notes(self, item: MidiItem, change: NoteChange) -> None:
-        for i, (known, before, notes) in enumerate(self._notes):
-            if known is item or known == item:
-                break
-        else:
-            before = await read_notes(item)
-            (await self._batch.expect(before.hash)).MIDI_GetHash(before.take, True)
-            i, notes = len(self._notes), before.notes
-            self._notes.append((item, before, notes))
-        changed = list(change(sorted(notes)))
+        new = await self._midi_of(item)
+        changed = list(change(sorted(new.notes)))
         for note in changed:
             if not isinstance(note, Note):
                 raise TypeError(f"change must return Notes, not {note!r}")
-        self._notes[i] = (item, before, changed)
+        new.notes = changed
 
-    async def write_notes(self) -> None:
+    async def change_controllers(self, item: MidiItem, change: ControllerChange) -> None:
+        new = await self._midi_of(item)
+        changed = list(change(sorted(new.controllers, key=lambda each: each.start)))
+        _check_controllers(changed)
+        new.controllers = changed
+
+    def write_midi(self) -> None:
+        for new in self._midi:
+            self._write_notes(new.before, new.notes)
+            self._write_controllers(new.before, new.controllers)
+            self.attempt.MIDI_Sort(new.before.take)
+
+    def _write_notes(self, before: ItemMidi, notes: list[Note]) -> None:
         """Deletes and inserts only the notes that differ, so that the others stay untouched."""
-        for _, before, notes in self._notes:
-            missing = Counter(notes)
-            obsolete = []
-            for index, note in enumerate(before.notes):
-                if missing[note]:
-                    missing[note] -= 1
-                else:
-                    obsolete.append(index)
-            for index in reversed(obsolete):
-                self.require.MIDI_DeleteNote(before.take, index)
-            for note in sorted(missing.elements()):
-                self.require.MIDI_InsertNote(
-                    before.take,
-                    False,
-                    note.muted,
-                    before.to_ticks(note.start),
-                    before.to_ticks(note.start + note.length),
-                    note.channel - 1,
-                    note.pitch,
-                    note.velocity,
-                    True,  # sorted below
-                )
-            self.attempt.MIDI_Sort(before.take)
+        missing = Counter(notes)
+        obsolete = []
+        for index, note in enumerate(before.notes):
+            if missing[note]:
+                missing[note] -= 1
+            else:
+                obsolete.append(index)
+        for index in reversed(obsolete):
+            self.require.MIDI_DeleteNote(before.take, index)
+        for note in sorted(missing.elements()):
+            self.require.MIDI_InsertNote(
+                before.take,
+                False,
+                note.muted,
+                before.to_ticks(note.start),
+                before.to_ticks(note.start + note.length),
+                note.channel - 1,
+                note.pitch,
+                note.velocity,
+                True,  # sorted later
+            )
+
+    def _write_controllers(self, before: ItemMidi, controllers: list[Controller]) -> None:
+        """Deletes and inserts those of the moments at which any differ.
+
+        REAPER puts a new one after all at the same moment or before it, which tells its index.
+        """
+        wanted: dict[float, list[Controller]] = {}
+        for controller in controllers:
+            wanted.setdefault(float(round(before.to_ticks(controller.start))), []).append(controller)
+        present: dict[float, list[Controller]] = {}
+        for place, controller in before.controllers:
+            if controller:
+                present.setdefault(place, []).append(controller)
+        changed = {place for place in wanted.keys() | present.keys() if wanted.get(place) != present.get(place)}
+        places = [place for place, _ in before.controllers]
+        for index in reversed(range(len(places))):
+            if places[index] in changed and before.controllers[index][1]:
+                self.require.MIDI_DeleteCC(before.take, index)
+                del places[index]
+        for place in sorted(changed):
+            for new in wanted.get(place, []):
+                index = bisect.bisect_right(places, place)
+                places.insert(index, place)
+                message, *data = new.encode()
+                self.require.MIDI_InsertCC(before.take, False, new.muted, place, message, new.channel - 1, *data)
+                self.require.MIDI_SetCCShape(before.take, index, SHAPES[new.shape][1], new.tension, True)
 
     # The project
 
@@ -1079,3 +1163,9 @@ def _check_new_notes(notes: list[Note], length: float) -> None:
             raise TypeError(f"notes must be Notes, not {note!r}")
         if note.start + note.length > length + 1e-9:
             raise ValueError(f"{note} ends after its item, which is {length} long")
+
+
+def _check_controllers(controllers: list[Controller]) -> None:
+    for controller in controllers:
+        if not isinstance(controller, Controller):
+            raise TypeError(f"controllers must be Controllers, not {controller!r}")
