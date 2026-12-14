@@ -770,6 +770,39 @@ async def close_tab(project):
     await project._raw.Main_OnCommand(40860, 0)
 
 
+def test_shows_items_added_behind_another_tab(tmp_path, at_reaper):
+    async def main():
+        async def drawn(project):
+            """Whether REAPER has a place to draw each item at."""
+            return [await project._raw.GetMediaItemInfo_Value(item._handle, "I_LASTH") > 0
+                    for track in await project.tracks() for item in await track.items()]
+
+        async def bring_to_front(project):
+            index, _ = await reabridge.files.find_tab(project._raw, project.path)
+            await project._raw.SelectProjectInstance(project._raw.EnumProjects(index))
+            await asyncio.sleep(0.5)
+
+        a_path, b_path = at_reaper(tmp_path / "a.rpp"), at_reaper(tmp_path / "b.rpp")
+        async with connect(b_path, create=True) as b:
+            async with connect(a_path, create=True):
+                pass
+            await bring_to_front(b)
+            async with connect(a_path) as a:
+                await add_melody(a)
+                await add_melody(a)
+                await a.undo()
+                await a.redo()
+                await a.save(at_reaper(tmp_path / "renamed.rpp"))
+                assert await drawn(a) == [False, False]
+            async with connect(at_reaper(tmp_path / "renamed.rpp")) as a:  # by another connection than the edits
+                await bring_to_front(a)
+                assert await drawn(a) == [True, True]
+                await close_tab(a)
+            await close_tab(b)
+
+    asyncio.run(main())
+
+
 def test_works_on_the_project_of_a_path_whatever_is_in_front(tmp_path, at_reaper):
     a_path, b_path = tmp_path / "a" / "song.rpp", tmp_path / "b" / "song.rpp"
 

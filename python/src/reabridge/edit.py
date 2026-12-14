@@ -543,7 +543,9 @@ class Edit:
                 await asyncio.sleep(0.01 * attempt)
                 continue
             except capnp.KjException as e:
+                await self._project._show()
                 raise error_from(e) from None
+            await self._project._show()
             await recorder.check_freezes()
             return
         raise Error("the project kept changing while it was being edited")
@@ -626,8 +628,6 @@ class _Recorder:
         self._name = name
         if not block_later:
             self.attempt.Undo_BeginBlock2(self._project_handle)
-        self._batch.cleanup.TrackList_AdjustWindows(False)
-        self._batch.cleanup.UpdateArrange()
         self._take_back(self._batch.recovery, self._project_handle)
 
     def _take_back(self, reaper: raw.Reaper, handle: raw.Call) -> None:

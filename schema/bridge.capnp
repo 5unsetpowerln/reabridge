@@ -40,4 +40,12 @@ interface Batch {
   # Like check, but a call on it fails the batch unless the first text it answers is this text, or
   # it answers none when this is null. Checks that what the client read earlier still holds, such
   # as which effect is at an index.
+
+  defer @3 () -> ();
+  # Has the plug-in run the batch, once, as soon as the calls on expect answer what they are to,
+  # and returns without waiting for that. They are tried again and again until then, also after the
+  # client has gone. When a call on check throws, the batch is discarded: such a call can watch that
+  # what the batch is about still exists.
+  #
+  # What the calls answer then is told to nobody. The client gets an error for each right away.
 }

@@ -12,9 +12,9 @@
 
 namespace reabridge {
 
-// A call to REAPER, to be run once on the main thread. Given a reason to skip
+// A call to REAPER, to be run on the main thread. Given a reason to skip
 // it, it answers its client with that instead of running. Returns what made it
-// fail, if anything.
+// fail, if anything. Only the first run answers the client.
 using Job =
     std::function<kj::Maybe<kj::Exception>(kj::Maybe<const kj::Exception &>)>;
 
@@ -86,7 +86,8 @@ auto run_in(Caller::Turn &turn, F f) -> kj::Promise<std::invoke_result_t<F>> {
             return kj::mv(e);
         };
         try {
-            (*fulfiller)->fulfill((*function)());
+            F fresh = *function; // running it may use up what it holds
+            (*fulfiller)->fulfill(fresh());
             return nullptr;
         } catch (const kj::Exception &e) {
             return fail(kj::cp(e));

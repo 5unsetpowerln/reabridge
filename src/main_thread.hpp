@@ -5,6 +5,7 @@
 #include <memory>
 #include <mutex>
 #include <type_traits>
+#include <vector>
 
 #include <kj/async.h>
 
@@ -28,6 +29,10 @@ class MainThread {
     // still queued in the end are dropped.
     void post(std::function<void()> job);
 
+    // Calls poll now and then, until it returns true. Callable on the main
+    // thread only. What still polls in the end is dropped.
+    void poll(std::function<bool()> poll);
+
     // Runs f on the main thread and resolves, in the calling thread's event
     // loop, with what f returns or rejects with what it throws.
     template <typename F>
@@ -42,11 +47,13 @@ class MainThread {
     static INT_PTR CALLBACK window_proc(HWND window, UINT message,
                                         WPARAM wparam, LPARAM lparam);
     void drain();
+    void run_polls();
 
     HWND window_ = nullptr;
     std::mutex mutex_;
     std::deque<std::function<void()>> jobs_;
     bool stopped_ = false;
+    std::vector<std::function<bool()>> polls_; // used on the main thread only
 };
 
 } // namespace reabridge

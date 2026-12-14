@@ -1,11 +1,13 @@
 #include "main_thread.hpp"
 
 #include <stdexcept>
+#include <utility>
 
 namespace reabridge {
 namespace {
 
 constexpr UINT wake_message = WM_USER + 0x52b;
+constexpr UINT poll_interval = 100; // milliseconds
 
 class PostingTurn final : public Caller::Turn {
   public:
@@ -46,7 +48,8 @@ MainThread::~MainThread() {
         stopped_ = true;
         dropped.swap(jobs_);
     }
-    // What the jobs held may post another one while they are destroyed here.
+    polls_.clear();
+    // What these held may post another job while they are destroyed here.
 }
 
 void MainThread::post(std::function<void()> job) {
@@ -77,8 +80,27 @@ void MainThread::drain() {
         job();
 }
 
-INT_PTR CALLBACK MainThread::window_proc(HWND, UINT message, WPARAM,
+void MainThread::poll(std::function<bool()> poll) {
+    polls_.push_back(std::move(poll));
+    SetTimer(window_, reinterpret_cast<UINT_PTR>(this), poll_interval, nullptr);
+}
+
+void MainThread::run_polls() {
+    // A poll may open a window that waits for the user, and messages are
+    // handled meanwhile. Without the timer, no other round begins within this.
+    KillTimer(window_, reinterpret_cast<UINT_PTR>(this));
+    auto polls = std::exchange(polls_, {});
+    for (auto &each : polls)
+        if (!each())
+            poll(std::move(each));
+}
+
+INT_PTR CALLBACK MainThread::window_proc(HWND, UINT message, WPARAM wparam,
                                          LPARAM lparam) {
+    if (message == WM_TIMER) { // set by poll()
+        reinterpret_cast<MainThread *>(wparam)->run_polls();
+        return 1;
+    }
     if (message != wake_message)
         return 0;
     reinterpret_cast<MainThread *>(lparam)->drain();

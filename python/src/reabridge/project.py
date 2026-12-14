@@ -327,7 +327,10 @@ class Project:
             raise ValueError("the project has no file yet: give a path to save it to")
         target = self._path if path is None else files.check_path(path, ".rpp")
         await _translate(files.save(self, target))
+        renamed = target != self._path
         self._path, self._unsaved = target, None
+        if renamed:  # what waits to be shown waits for the name before
+            await self._show()
 
     def edit(self, name: str) -> Edit:
         """Starts an edit, whose name the user sees in the undo history. Use it with async with."""
@@ -372,6 +375,7 @@ class Project:
     async def _step(self, record: Record) -> str | None:
         name, done = await self._read(record)
         if done:
+            await self._show()
             # Effects that take a state only when they process sound take what they were given.
             async with self._processing_sound() as opened:
                 if opened:
@@ -424,6 +428,34 @@ class Project:
         index, name = tab
         batch = await self._raw.batch()
         return batch, (await batch.expect(name)).EnumProjects(index)
+
+    async def _show(self) -> None:
+        await _translate(self._defer_layout())
+
+    async def _defer_layout(self) -> None:
+        """Has REAPER show what was changed, once the project is in front.
+
+        REAPER works out where the items are drawn only for the project in front. Those added to
+        another stay out of sight until it is asked to.
+        """
+        if self._path is None:
+            project, name = self._unsaved, ""
+        else:
+            tab = await files.find_tab(self._raw, self._path)
+            if tab is None:
+                return
+            project, name = await self._raw.EnumProjects(tab[0])
+            if name != tab[1]:  # the tabs changed just now
+                return await self._defer_layout()
+        first = await self._raw.GetTrack(project, 0)
+        batch = await self._raw.batch()
+        batch.check.CountTracks(project)  # fails once the project is closed
+        (await batch.expect(name)).EnumProjects(-1)
+        if not name and first:  # all projects without a file have the same name
+            (await batch.expect(await self._raw.GetTrackGUID(first))).GetTrackGUID(batch.check.GetTrack(None, 0))
+        batch.attempt.TrackList_AdjustWindows(False)
+        batch.attempt.UpdateArrange()
+        await batch.defer()
 
     async def _read(self, record: Record) -> list[Any]:
         """The answers to the calls record makes, all from the same moment."""

@@ -27,7 +27,7 @@ class ObjectRef {
     ObjectRef(const ObjectRef &) = delete;
     ObjectRef &operator=(const ObjectRef &) = delete;
 
-    // Refers to the object at pointer from now on.
+    // Refers to the object at pointer from now on, or to nothing if it is null.
     void bind(void *pointer);
 
     // Refers to the object at pointer, which was just created, and destroys it

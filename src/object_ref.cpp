@@ -128,7 +128,9 @@ ReaProject *project_of(std::string_view type, void *pointer) {
 
 void ObjectRef::bind(void *pointer) {
     pointer_ = pointer;
-    if (is_global(type_))
+    project_ = nullptr;
+    guid_.clear();
+    if (!pointer || is_global(type_))
         return;
     project_ = project_of(type_, pointer);
     if (project_)

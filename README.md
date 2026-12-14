@@ -58,6 +58,11 @@ batch can first check that what the client read still holds, and does nothing ot
 its first failure, and has calls that clean up in any case and calls that recover from a failure.
 Avoid functions that open a dialog in one: REAPER does other work while it is open.
 
+A batch can also be deferred. The plug-in then keeps it, whether or not the client stays, and runs it
+once what the client expects holds. The Python library uses this for REAPER's layout of items, which
+REAPER works out only for the project in front: items added behind another tab would stay out of sight
+when the user brings their project to the front.
+
 ## Clients
 
 `python/` is the Python library. The package `reabridge` works on tracks, notes and effects in edits

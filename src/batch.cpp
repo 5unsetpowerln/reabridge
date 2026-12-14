@@ -1,5 +1,6 @@
 #include "batch.hpp"
 
+#include <cstdio>
 #include <deque>
 
 #include "caller.hpp"
@@ -13,7 +14,8 @@ namespace {
 struct Recording {
     struct Step {
         const char *function;
-        Job job; // empty when the call could not be prepared
+        bool expects; // an answer, rather than only to succeed
+        Job job;      // empty when the call could not be prepared
     };
 
     std::deque<Step> checks;
@@ -38,6 +40,13 @@ struct Recording {
     }
 
     void run();
+
+    // For a batch that is deferred. Runs it unless an expected answer is still
+    // missing, and returns whether it is done with.
+    bool try_run();
+
+  private:
+    void run_calls();
 };
 
 kj::Maybe<kj::Exception> run_step(Recording::Step &step) {
@@ -77,7 +86,23 @@ void Recording::run() {
             skip_all(*steps, "skipped, as a check of the batch failed");
         kj::throwFatalException(kj::mv(*e));
     }
+    run_calls();
+}
 
+bool Recording::try_run() {
+    for (auto &step : checks)
+        if (run_step(step) != nullptr)
+            return !step.expects || !step.job; // trying again cannot help
+    try {
+        run_calls();
+    } catch (const kj::Exception &e) {
+        std::fprintf(stderr, "reabridge: a deferred batch failed: %s\n",
+                     e.getDescription().cStr());
+    }
+    return true;
+}
+
+void Recording::run_calls() {
     auto failure = run_until_failure(calls);
     auto run_all = [&](std::deque<Step> &steps) {
         for (auto &step : steps) {
@@ -108,7 +133,7 @@ class RecordingCaller final : public Caller {
     std::shared_ptr<Turn> take_turn(const char *function) override {
         KJ_REQUIRE(!recording_->closed, "the batch was already run", function);
         auto &steps = (*recording_).*steps_;
-        steps.push_back({function, {}});
+        steps.push_back({function, expectation_.text.has_value(), {}});
         ++recording_->unprepared;
         return std::make_shared<RecordedTurn>(recording_, steps.back());
     }
@@ -182,6 +207,24 @@ class BatchServer final : public rpc::Batch::Server {
                 return main_thread
                     .run([recording] {
                         recording->run();
+                        return true;
+                    })
+                    .ignoreResult();
+            });
+    }
+
+    kj::Promise<void> defer(DeferContext) override {
+        return recording_->close().then(
+            [&main_thread = main_thread_, recording = recording_] {
+                return main_thread
+                    .run([&main_thread, recording] {
+                        for (auto *steps :
+                             {&recording->checks, &recording->calls,
+                              &recording->cleanup, &recording->recovery})
+                            skip_all(*steps, "the batch was deferred");
+                        if (!recording->try_run())
+                            main_thread.poll(
+                                [recording] { return recording->try_run(); });
                         return true;
                     })
                     .ignoreResult();

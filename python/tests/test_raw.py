@@ -241,6 +241,63 @@ def test_nothing_comes_between_the_calls_of_a_batch():
     run(test)
 
 
+def test_a_deferred_batch_waits_until_what_it_expects_holds():
+    async def test(reaper):
+        section, count = "reabridge-test", "deferred"
+        await reaper.SetExtState(section, "ready", "", False)
+        await reaper.SetExtState(section, count, "", False)
+
+        async def defer(text):
+            async with raw.connect(HOST, PORT) as other:  # it goes away before the batch runs
+                batch = await other.batch()
+                batch.check.CountTracks(None)
+                (await batch.expect("yes")).GetExtState(section, "ready")
+                answer = batch.attempt.SetExtState(section, count, text, False)
+                await batch.defer()
+                with pytest.raises(capnp.KjException, match="deferred"):
+                    await answer
+
+        await defer("ran")
+        await asyncio.sleep(0.5)
+        assert await reaper.GetExtState(section, count) == ""
+        await reaper.SetExtState(section, "ready", "yes", False)
+        await asyncio.sleep(0.5)
+        assert await reaper.GetExtState(section, count) == "ran"
+
+        await reaper.SetExtState(section, count, "once", False)
+        await asyncio.sleep(0.5)
+        assert await reaper.GetExtState(section, count) == "once"
+
+        await defer("at once")
+        assert await reaper.GetExtState(section, count) == "at once"
+
+    run(test)
+
+
+def test_a_deferred_batch_is_discarded_once_a_check_fails():
+    async def test(reaper):
+        section = "reabridge-test"
+        await reaper.SetExtState(section, "ready", "", False)
+        await reaper.SetExtState(section, "discarded", "", False)
+        await reaper.InsertTrackAtIndex(0, False)
+        track = await reaper.GetTrack(None, 0)
+        batch = await reaper.batch()
+        batch.check.CountTrackMediaItems(track)
+        (await batch.expect("yes")).GetExtState(section, "ready")
+        batch.attempt.SetExtState(section, "discarded", "ran", False)
+        await batch.defer()
+        bad = await reaper.batch()
+        (await bad.expect("yes")).GetTrackGUID(None)
+        await bad.defer()
+        await reaper.DeleteTrack(track)
+        await asyncio.sleep(0.5)
+        await reaper.SetExtState(section, "ready", "yes", False)
+        await asyncio.sleep(0.5)
+        assert await reaper.GetExtState(section, "discarded") == ""
+
+    run(test)
+
+
 def test_a_batch_fails_when_what_was_read_has_changed():
     async def test(reaper):
         await reaper.InsertTrackAtIndex(0, False)

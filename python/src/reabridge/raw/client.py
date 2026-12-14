@@ -194,6 +194,14 @@ class Batch:
         """Runs the recorded calls, and raises what made them fail."""
         await self._client.run()
 
+    async def defer(self) -> None:
+        """Leaves it to the plug-in to run the calls once what expect() is for holds.
+
+        Returns right away, and the connection may be closed before that. When a call on check
+        fails, the batch is discarded. The calls answer with an error, whatever becomes of them.
+        """
+        await self._client.defer()
+
 
 class Connection(Reaper):
     """A connection to the plug-in, which calls REAPER's functions one by one or in a Batch."""

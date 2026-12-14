@@ -479,7 +479,7 @@ def render_method(f):
             parent = f"{v(handles[0])}Ref" if handles else "nullptr"
             body.append(f"      if (result) resultRef->own(result, {destroy}, {parent});")
         else:
-            body.append("      if (result) resultRef->bind(result);")
+            body.append("      resultRef->bind(result);")
         returned.append("result != nullptr")
     else:
         body.append(f"      {f.ret_cxx} result = {call};")
