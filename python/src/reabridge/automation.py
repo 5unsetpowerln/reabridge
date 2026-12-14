@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from .values import SHAPES, SILENCE, check_number, check_shape, check_volume, to_db
+from .values import SHAPES, SILENCE, check_number, check_shape, check_volume, to_db, to_gain
 
 if TYPE_CHECKING:
     from . import raw
@@ -77,7 +77,7 @@ async def read_envelope(of: Track | MasterTrack | Effect, name: str) -> Envelope
             key = ENVELOPES[name]
             get = lambda r, create: r.GetTrackEnvelopeByChunkName(handle, key)  # noqa: E731
             to_raw, from_raw = {
-                "volume": (lambda db: 0.0 if db == SILENCE else 10 ** (db / 20), to_db),
+                "volume": (to_gain, to_db),
                 "pan": (lambda pan: -pan or 0.0,) * 2,  # to the left is positive in envelopes
                 "muted": (lambda muted: 1.0 - muted,) * 2,
             }[name]

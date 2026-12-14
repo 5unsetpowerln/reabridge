@@ -8,7 +8,7 @@ import bisect
 import contextlib
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import capnp
@@ -16,11 +16,12 @@ import capnp
 from . import files, raw
 from .automation import ENVELOPES, Envelope, Point, check_points, read_envelope, scaled, write_envelope
 from .layout import Layout, Place, place_of
-from .project import ATTEMPTS, CUSTOM_COLOR, MAX_STATE, STATE_KEYS, Effect, Item, ItemMidi, MasterTrack, MidiItem, Project, Track, read_midi
+from .project import ATTEMPTS, CUSTOM_COLOR, MAX_STATE, STATE_KEYS, AudioItem, Effect, Item, ItemMidi, MasterTrack, MidiItem, Project, Track, read_midi
 from .sends import MAX_CHANNELS, Routing, Send, SendInReaper, read_routing
 from .values import (
     SHAPES,
     SILENCE,
+    Audio,
     Controller,
     EffectState,
     Error,
@@ -34,6 +35,7 @@ from .values import (
     check_volume,
     error_from,
     is_outdated,
+    to_gain,
 )
 
 NoteChange = Callable[[list[Note]], Iterable[Note]]
@@ -173,7 +175,7 @@ class Edit:
         if name is not None:
             check_text("name", name)
         if volume_db is not None:
-            values["D_VOL"] = 0.0 if check_volume(volume_db) == SILENCE else 10 ** (volume_db / 20)
+            values["D_VOL"] = to_gain(check_volume(volume_db))
         if pan is not None:
             values["D_PAN"] = check_number("pan", pan, -1.0, 1.0)
         if muted is not None:
@@ -292,6 +294,74 @@ class Edit:
         self._changes.append(change)
         return item
 
+    def add_audio_item(
+        self, track: Track, audio: Audio, *, start: float, length: float | None = None, name: str | None = None
+    ) -> AudioItem:
+        """Adds an item that plays an audio file, which stays where it is.
+
+        Without length it ends where the file does, and it is named after the file unless given a name.
+
+            edit.add_audio_item(track, Audio("/music/crash.wav", start_seconds=2.5, reversed=True), start=60)
+        """
+        self._check(track, Track)
+        audio = replace(audio, path=files.check_path(audio.path))
+        check_number("start", start, 0.0)
+        if length is not None:
+            check_length("length", length)
+        called = files.split_path(audio.path)[1] if name is None else check_text("name", name)
+        item = AudioItem(self._project)
+        self._add(item)
+
+        async def change(r: _Recorder) -> None:
+            source, seconds = await r.read_file(audio)
+            # Placed like a MIDI item, as only those are by quarter notes, which the edit may move.
+            handle = r.require.CreateNewMIDIItemInProj(r.handle(track), start, start + (length or 1), True)
+            r.created(item, handle, r.attempt.GetSetMediaItemInfo_String(handle, "GUID", "", False))
+            take = r.require.GetActiveTake(handle)
+            r.play(track, take, source)
+            r.write_take(take, {"D_STARTOFFS": source.start, "D_PLAYRATE": audio.rate, "B_PPITCH": audio.keeps_pitch})
+            r.require.GetSetMediaItemTakeInfo_String(take, "P_NAME", called, True)
+            r.require.SetMediaItemInfo_Value(handle, "D_VOL", to_gain(audio.volume_db))
+            if length is None:
+                r.require.SetMediaItemInfo_Value(handle, "D_LENGTH", seconds)
+
+        self._changes.append(change)
+        return item
+
+    def set_audio(self, item: AudioItem, audio: Audio) -> None:
+        """Changes what an item plays, such as `replace(await item.audio(), volume_db=-6)`.
+
+        Its place, length, fades and name stay. An item that loops a part of its file loops the whole
+        file once the path, the start or the direction changes.
+        """
+        self._check(item, AudioItem)
+        if id(item) in self._added:
+            raise ValueError("give what a new item plays to add_audio_item")
+
+        async def change(r: _Recorder) -> None:
+            before = await item.audio()
+            after = audio if audio.path == before.path else replace(audio, path=files.check_path(audio.path))
+            handle = r.handle(item)
+            take = r.require.GetActiveTake(handle)
+            (await r.expect(before.path)).GetMediaSourceFileName(r.check.GetMediaItemTake_Source(r.check.GetActiveTake(handle)))
+            values = {}
+            if (after.path, after.start_seconds, after.reversed) != (before.path, before.start_seconds, before.reversed):
+                source, _ = await r.read_file(after)
+                r.play(r.attempt.GetMediaItem_Track(handle), take, source)
+                values["D_STARTOFFS"] = source.start
+            if after.rate != before.rate:
+                values["D_PLAYRATE"] = after.rate
+            if after.keeps_pitch != before.keeps_pitch:
+                values["B_PPITCH"] = after.keeps_pitch
+            if after.volume_db != before.volume_db:
+                own = await self._project._raw.GetMediaItemTakeInfo_Value(await self._project._raw.GetActiveTake(item._existing()), "D_VOL")
+                if not own:
+                    values["D_VOL"] = own = 1.0
+                r.require.SetMediaItemInfo_Value(handle, "D_VOL", to_gain(after.volume_db) / abs(own))
+            r.write_take(take, values)
+
+        self._changes.append(change)
+
     def set_item(
         self,
         item: Item,
@@ -314,7 +384,7 @@ class Edit:
             handle = r.handle(item)
             if start is not None or length is not None:
                 if item._handle is None:
-                    raise ValueError("give the place of a new item to add_midi_item")
+                    raise ValueError("give the place of a new item to the method that adds it")
                 if r.tempo_set:
                     raise ValueError("move or resize items and set the tempo in separate edits")
                 state = await item.read()
@@ -549,6 +619,14 @@ class Edit:
             await recorder.check_freezes()
             return
         raise Error("the project kept changing while it was being edited")
+
+
+@dataclass(frozen=True)
+class _Source:
+    """What a take plays, as REAPER writes it into a project."""
+
+    chunk: str
+    start: float  # seconds into it
 
 
 @dataclass
@@ -1092,6 +1170,45 @@ class _Recorder:
         return True
 
     # Notes
+
+    async def read_file(self, audio: Audio) -> tuple[_Source, float]:
+        """What an item has to play for audio, and the seconds that lasts."""
+        r = self._project._raw
+        found = await r.PCM_Source_CreateFromFileEx(audio.path, True)
+        length, _ = await r.GetMediaSourceLength(found) if found else (0.0, False)
+        if not length:  # REAPER opens a file that is missing too
+            raise Error(f"REAPER cannot read sound from {audio.path}")
+        if audio.start_seconds > length or (audio.start_seconds == length and not audio.reversed):
+            raise Error(f"{audio.path} ends after {length} seconds, so an item cannot begin at {audio.start_seconds}")
+        quote = next((q for q in "\"'`" if q not in audio.path), None)
+        if quote is None:
+            raise Error(f"REAPER cannot keep a path with every kind of quote: {audio.path}")
+        chunk = f"<SOURCE {await r.GetMediaSourceType(found)}\nFILE {quote}{audio.path}{quote}\n>"
+        if not audio.reversed:
+            return _Source(chunk, audio.start_seconds), (length - audio.start_seconds) / audio.rate
+        # REAPER plays only a section backwards, from its end.
+        section = f"<SOURCE SECTION\nLENGTH {audio.start_seconds!r}\nMODE 2\nSTARTPOS 0\nOVERLAP 0.01\n{chunk}\n>"
+        return _Source(section, 0.0), audio.start_seconds / audio.rate
+
+    def play(self, track: Track | raw.Call, take: raw.Call, source: _Source) -> None:
+        """Gives a take another source, by way of an item that has it and goes away again.
+
+        Only the text of an item can describe a reversed source, and it would replace all of the item.
+        """
+        handle = self.handle(track) if isinstance(track, Track) else track
+        passing = self.require.AddMediaItemToTrack(handle)
+        self.require.SetItemStateChunk(passing, f"<ITEM\nPOSITION 0\nLENGTH 1\n{source.chunk}\n>", False)
+        self.require.SetMediaItemTake_Source(
+            take, self.require.GetMediaItemTake_Source(self.require.GetActiveTake(passing))
+        )
+        self.require.DeleteTrackMediaItem(handle, passing)
+
+    def write_take(self, take: raw.Call, values: dict[str, float]) -> None:
+        for key, value in values.items():
+            self.require.SetMediaItemTakeInfo_Value(take, key, float(value))
+
+    async def expect(self, text: str) -> raw.Reaper:
+        return await self._batch.expect(text)
 
     async def ticks(self) -> float:
         known, value = await self._project._raw.get_config_var_string("miditicksperbeat")

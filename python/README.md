@@ -77,8 +77,10 @@ next one. How far a full bend goes is set in the instrument. `MidiItem.controlle
 or a parameter of an effect, as `Point(position, value)`s with the shape of the way to the next one.
 `Track.automation("volume")` and `Effect.automation("Wet")` read them.
 
-`AudioItem.audio()` tells which file an item plays, from where in it, how fast and how loud, so a
-program can open the file itself. `project.master()` is the master track,
+`edit.add_audio_item(track, Audio("/music/crash.wav"), start=60)` places an audio file. `Audio` tells from
+where in the file it plays, how fast, how loud and whether backwards: with `start_seconds=2.5,
+reversed=True` the sound up to 2.5 seconds is heard from its end. `AudioItem.audio()` reads this from an
+item, and `edit.set_audio()` changes it. `project.master()` is the master track,
 whose volume `edit.set_track()` changes like that of others.
 
 `Effect.state()` gives all settings of a VST or CLAP effect as bytes, also those that are no

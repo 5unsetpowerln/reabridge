@@ -63,6 +63,10 @@ def to_db(gain: float) -> float:
     return 20 * math.log10(abs(gain)) if gain else SILENCE
 
 
+def to_gain(volume_db: float) -> float:
+    return 0.0 if volume_db == SILENCE else 10 ** (volume_db / 20)
+
+
 def check_color(color: str) -> tuple[int, int, int] | None:
     if check_text("color", color) == "default":
         return None
@@ -192,10 +196,19 @@ class Audio:
     """
 
     path: str  # on the machine REAPER runs on
-    start_seconds: float  # where in the file the item begins
-    rate: float  # 2 plays the file twice as fast
-    reversed: bool  # whether it plays backwards from there
-    volume_db: float  # what the item and its take add to the file; SILENCE (-inf) when nothing is heard
+    start_seconds: float = 0.0  # where in the file the item begins
+    rate: float = 1.0  # 2 plays the file twice as fast
+    reversed: bool = False  # whether it plays backwards from there
+    volume_db: float = 0.0  # what the item and its take add to the file; SILENCE (-inf) when nothing is heard
+    keeps_pitch: bool = True  # whatever the rate; else it sounds higher when faster, like a tape
+
+    def __post_init__(self) -> None:
+        check_text("path", self.path)
+        check_number("start_seconds", self.start_seconds, 0.0)
+        check_number("rate", self.rate, 0.01, 100.0)
+        check_volume(self.volume_db)
+        if self.reversed and not self.start_seconds:
+            raise ValueError("start_seconds is where playing backwards begins, so it must be after the start of the file")
 
 
 @dataclass(frozen=True)

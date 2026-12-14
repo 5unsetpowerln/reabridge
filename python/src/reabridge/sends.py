@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from .values import SILENCE, check_integer, check_number, check_volume, to_db
+from .values import check_integer, check_number, check_volume, to_db, to_gain
 
 if TYPE_CHECKING:
     from . import raw
@@ -62,7 +62,7 @@ class Send:
         """The values REAPER holds for this."""
         width = {0: 0, 1: 1, 2: 0}.get(self.channels, self.channels // 2)
         return {
-            "D_VOL": 0.0 if self.volume_db == SILENCE else 10 ** (self.volume_db / 20),
+            "D_VOL": to_gain(self.volume_db),
             "D_PAN": float(self.pan),
             "B_MUTE": float(bool(self.muted)),
             "I_SENDMODE": float(TAP_MODES[self.tap]),

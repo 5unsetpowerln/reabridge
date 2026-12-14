@@ -3,6 +3,7 @@
 import asyncio
 import math
 import os
+import struct
 import wave
 from dataclasses import replace
 
@@ -993,6 +994,76 @@ def test_reads_what_an_audio_item_plays(tmp_path, at_reaper):
             await item.audio()
 
     run(test)
+
+
+def test_places_audio_files(tmp_path, at_reaper):
+    steps = (0.1, 0.2, 0.4, 0.8)  # the level of each half second
+    name = 'it\'s "loud".wav' if at_reaper(tmp_path).startswith("/") else "it's loud.wav"
+    with wave.open(str(tmp_path / name), "wb") as audio:
+        audio.setparams((1, 2, 48000, 0, "NONE", ""))
+        for step in steps:
+            audio.writeframes(struct.pack("<h", round(step * 32767)) * 24000)
+    path = at_reaper(tmp_path / name)
+
+    def heard(file, *seconds):
+        with wave.open(str(file)) as audio:
+            size, rate = audio.getsampwidth(), audio.getframerate()
+            levels = []
+            for second in seconds:
+                audio.setpos(int(second * rate))
+                levels.append(int.from_bytes(audio.readframes(1)[:size], "little", signed=True) / 2 ** (8 * size - 1))
+            return levels
+
+    async def main():
+        async with connect(at_reaper(tmp_path / "song.rpp"), create=True) as project, connect(
+            at_reaper(tmp_path / "front.rpp"), create=True
+        ) as front:  # works behind another tab
+            async with project.edit("place") as edit:
+                edit.set_tempo(Tempo(60))
+                track = edit.add_track("audio")
+                whole = edit.add_audio_item(track, Audio(path), start=1)
+                part = edit.add_audio_item(track, Audio(path, 0.5, volume_db=-6), start=4, length=1, name="part")
+                back = edit.add_audio_item(track, Audio(path, 1.5, reversed=True), start=6)
+                fast = edit.add_audio_item(track, Audio(path, 1.0, rate=2, keeps_pitch=False), start=8)
+            items = await track.items()
+            assert items == [whole, part, back, fast] and all(type(item) is AudioItem for item in items)
+            states = [await item.read() for item in items]
+            assert [(s.name, s.start, round(s.length, 6)) for s in states] == [
+                (name, 1, 2), ("part", 4, 1), (name, 6, 1.5), (name, 8, 0.5)]
+            assert await whole.audio() == Audio(path)
+            read = await part.audio()
+            assert replace(read, volume_db=-6) == Audio(path, 0.5, volume_db=-6) and read.volume_db == pytest.approx(-6)
+            assert await back.audio() == Audio(path, 1.5, reversed=True)
+            assert await fast.audio() == Audio(path, 1.0, rate=2, keeps_pitch=False)
+            await project.render(at_reaper(tmp_path / "a.wav"))
+            assert heard(tmp_path / "a.wav", 1.25, 2.75, 4.25, 4.75, 6.25, 7.25, 8.1, 8.4) == pytest.approx(
+                [0.1, 0.8, 0.1, 0.2, 0.4, 0.1, 0.4, 0.8], abs=0.01)
+
+            async with project.edit("change") as edit:
+                edit.set_audio(whole, Audio(path, 2.0, reversed=True, volume_db=-6))
+                edit.set_audio(back, Audio(path, 0.5))
+                edit.remove(fast)
+            assert (await whole.read()) == states[0]
+            assert (await back.audio()) == Audio(path, 0.5)
+            await project.render(at_reaper(tmp_path / "b.wav"))
+            assert heard(tmp_path / "b.wav", 1.25, 2.75, 6.25, 7.25) == pytest.approx([0.4, 0.05, 0.2, 0.8], abs=0.01)
+            await project.undo()
+            assert await whole.audio() == Audio(path) and await track.items() == items
+
+            (tmp_path / "text.wav").write_text("no sound")
+            for bad in (Audio(at_reaper(tmp_path / "missing.wav")), Audio(at_reaper(tmp_path / "text.wav")), Audio(path, 2.0)):
+                with pytest.raises(Error, match="cannot read|ends after"):
+                    async with project.edit("fail") as edit:
+                        edit.add_track("not added")
+                        edit.add_audio_item(track, bad, start=0)
+            assert await names(project) == ["audio"] and await track.items() == items
+            with pytest.raises(ValueError, match="backwards"):
+                Audio(path, reversed=True)
+            await project.save()  # REAPER asks about changes otherwise
+            await close_tab(project)
+            await close_tab(front)
+
+    asyncio.run(main())
 
 
 def test_reads_the_master_track():

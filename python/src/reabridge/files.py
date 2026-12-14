@@ -29,7 +29,7 @@ def _flavor(path: str):
     return posixpath if path.startswith("/") else ntpath
 
 
-def check_path(path: str | os.PathLike[str], extension: str) -> str:
+def check_path(path: str | os.PathLike[str], extension: str | None = None) -> str:
     """The absolute path in one spelling, as REAPER takes other spellings for other files.
 
     REAPER may run on another system than this program, so the path itself tells which it is for.
@@ -41,7 +41,7 @@ def check_path(path: str | os.PathLike[str], extension: str) -> str:
         path = ntpath.normpath(path)
     else:
         raise ValueError(f"path must be absolute, not {path!r}")
-    if posixpath.splitext(_flavor(path).basename(path))[1].lower() != extension:
+    if extension and posixpath.splitext(_flavor(path).basename(path))[1].lower() != extension:
         raise ValueError(f"path must end in {extension}, not {path!r}")
     return path
 
