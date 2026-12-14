@@ -136,6 +136,8 @@ def write_envelope(batch: raw.Batch, envelope: Envelope, points: list[tuple[floa
     batch.attempt.DeleteEnvelopePointRangeEx(handle, -1, -_FOREVER, _FOREVER)  # fails when there are none
     for time, value, point in points:
         r.InsertEnvelopePointEx(handle, -1, time, value, SHAPES[point.shape][0], point.tension, False, True)
+    if points:  # REAPER put a point at the start when the last one was deleted
+        batch.attempt.DeleteEnvelopePointRangeEx(handle, -1, -_FOREVER, min(time for time, *_ in points) - 1e-6)
     r.Envelope_SortPointsEx(handle, -1)
     if envelope.active != bool(points):
         for key in ("ACTIVE", "VISIBLE"):

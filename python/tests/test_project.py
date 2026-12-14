@@ -1540,6 +1540,21 @@ def test_automates_tracks_and_effects():
     run(test)
 
 
+def test_automation_has_only_the_points_it_was_given():
+    async def test(project):
+        async with project.edit("add") as edit:
+            track = edit.add_track("eq")
+            eq = edit.add_effect(track, "ReaEQ")
+        for points in ([(1, 0.5)], [(0, 0.2), (4, 0.8)], [(2, 0.5)], [(0, 0.1)], [], [(3, 0.4)]):
+            async with project.edit("write") as edit:
+                for of, name in ((eq, "Wet"), (track, "volume"), (track, "pan")):
+                    edit.change_automation(of, name, lambda _: [Point(*point) for point in points])
+            for of, name in ((eq, "Wet"), (track, "volume"), (track, "pan")):
+                assert [(p.position, round(p.value, 6)) for p in await of.automation(name)] == points
+
+    run(test)
+
+
 def test_automation_is_heard(tmp_path, at_reaper):
     async def loudness(project, name):
         """In dB, on the left and the right, at a position."""
