@@ -1,5 +1,6 @@
 # Builds the plug-in for REAPER for Windows on Linux, with clang-cl and the headers and libraries
-# of MSVC and the Windows SDK as laid out by `xwin splat`. Both are looked for under .dev/.
+# of MSVC and the Windows SDK as laid out by `xwin splat`. Both are looked for under .dev/:
+# llvm/ is a release of LLVM for Linux, and xwin/sdk/ what `xwin splat --output .dev/xwin/sdk` makes.
 set(CMAKE_SYSTEM_NAME Windows)
 set(CMAKE_SYSTEM_PROCESSOR AMD64)
 

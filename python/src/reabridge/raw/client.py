@@ -10,7 +10,12 @@ takes the parameters the C function reads, in the same order:
 A call answers with the C function's return value, followed by the values of its output
 parameters as a tuple when it has any. Calls are sent as soon as they are made, and run on
 REAPER's main thread in the order they arrive; a call that returns a handle can be passed to
-further calls before its answer arrives.
+further calls before its answer arrives. On Linux that thread wakes about every 10 ms, so make calls
+that do not depend on each other without waiting in between.
+
+Projects, tracks, items, takes and envelopes are Handles, and None stands for a null pointer: the
+current project, or an optional parameter left out. Connection.batch() runs calls with nothing in
+between.
 """
 
 from __future__ import annotations

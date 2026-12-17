@@ -12,6 +12,10 @@ happens as a whole or not at all. Objects stand for the same track, item or effe
 project changes around them, and using one that was deleted is an error. All times and lengths are
 in quarter notes.
 
+Some limits: an edit holds up REAPER's window while it runs, for several seconds with 10000 notes. When
+one fails after it has begun, undoing it also undoes changes that REAPER had not put into its undo
+history yet. After a project was closed and opened again, read its tracks again.
+
 What this package cannot do yet may be possible with reabridge.raw, REAPER's C API as it is,
 which offers none of these guarantees.
 """

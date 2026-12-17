@@ -477,7 +477,11 @@ class Edit:
         self._changes_of(effect).append(change)
 
     def set_state(self, effect: Effect, state: EffectState) -> None:
-        """Gives an effect all its settings at once, as Effect.state() gave them for the same kind of effect."""
+        """Gives an effect all its settings at once, as Effect.state() gave them for the same kind of effect.
+
+        An effect that processes no sound at that moment, such as with the audio device closed, may be
+        loaded again for it, which closes its window. A JS effect always is.
+        """
         if not isinstance(state, EffectState):
             raise TypeError(f"state must be an EffectState, not {state!r}")
         self._set_state(effect, lambda _: state, depends=False)

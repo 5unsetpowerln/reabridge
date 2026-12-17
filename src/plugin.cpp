@@ -13,6 +13,8 @@
 
 namespace {
 
+// Every network interface, without authentication: whoever reaches the port
+// controls REAPER. The environment variable REABRIDGE_LISTEN gives another.
 constexpr const char *default_address = "0.0.0.0:47800";
 
 struct Bridge {

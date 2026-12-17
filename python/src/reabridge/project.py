@@ -707,8 +707,11 @@ async def connect(
 
     With apart, another REAPER is started for it, with the same effects, and ends with the connection,
     without saving. The one in use is then safe from effects that crash, and its user from waiting.
-    Without path it gives a new project. On Windows the other REAPER stays out of sight, and when one of
-    its windows waits for an answer, it ends after a minute, and an Error tells what the window says.
+    Without path it gives a new project. The other REAPER has no sound device, MIDI devices or
+    control surfaces. Its plug-in listens on a port between 20000 and 31999, which a firewall must
+    let through when REAPER runs on another machine, as for Project.render(). On Windows the other
+    REAPER stays out of sight, and when one of its windows waits for an answer, it ends after a
+    minute, and an Error tells what the window says.
     """
     if path is not None:
         path = files.check_path(path, ".rpp")

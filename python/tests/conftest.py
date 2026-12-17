@@ -1,3 +1,8 @@
+"""The tests delete the tracks of the project in front, so never give them a REAPER someone works in.
+
+They reach REAPER at REABRIDGE_HOST and REABRIDGE_PORT. `mise run test` starts one for them on Linux.
+"""
+
 import re
 
 import pytest
