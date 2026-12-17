@@ -1235,26 +1235,30 @@ def test_paths_are_understood_for_any_system():
     assert reabridge.files.split_path("C:\\a\\Song.RPP") == ("C:\\a", "Song.RPP")
 
 
-async def nothing_is_left_of_another_reaper(project):
+async def files_of_other_reapers(project):
     r = project._raw
     directory = await r.GetResourcePath()
-    copies = reabridge.files.join_path(directory, "reabridge")
+    names = set()
+    for path in (directory, reabridge.files.join_path(directory, "reabridge")):
+        await r.EnumerateFiles(path, -1)  # read the disk again
+        for index in itertools.count():
+            if not (name := await r.EnumerateFiles(path, index)):
+                break
+            if name.startswith(("reabridge-", "copy-", "problem-")):
+                names.add(name)
+    return names
+
+
+async def nothing_is_left(project, before):
+    """Of the REAPERs started since then. The one under test may itself run apart from another."""
     async with asyncio.timeout(20):
-        while True:
-            names = []
-            for path in (directory, copies):
-                await r.EnumerateFiles(path, -1)  # read the disk again
-                for index in itertools.count():
-                    if not (name := await r.EnumerateFiles(path, index)):
-                        break
-                    names.append(name)
-            if not any(name.startswith(("reabridge-", "copy-", "problem-")) for name in names):
-                return
+        while await files_of_other_reapers(project) - before:
             await asyncio.sleep(0.5)
 
 
 def test_works_in_a_reaper_apart_from_the_one_in_use(tmp_path, at_reaper):
     async def test(project):
+        before = await files_of_other_reapers(project)
         async with project.edit("add an effect") as edit:
             eq = edit.add_effect(edit.add_track("mine"), "JS: 3-Band EQ")
         state = await eq.state()
@@ -1277,7 +1281,29 @@ def test_works_in_a_reaper_apart_from_the_one_in_use(tmp_path, at_reaper):
         with pytest.raises(Error, match="does not exist"):
             async with reabridge.connect(at_reaper(tmp_path / "no.rpp"), apart=True, host=HOST, port=PORT):
                 pass
-        await nothing_is_left_of_another_reaper(project)
+        await nothing_is_left(project, before)
+
+    run(test)
+
+
+def test_ends_a_hidden_reaper_only_when_it_waits_for_an_answer():
+    async def test(project):
+        if (await project._raw.GetResourcePath()).startswith("/"):
+            pytest.skip("only on Windows are the windows out of sight, so that nobody could answer")
+
+        async def idle():
+            async with reabridge.connect(apart=True, host=HOST, port=PORT) as other:
+                await asyncio.sleep(75)  # more than the minute it gets to answer
+                assert await other.tracks() == []
+
+        async def asking():
+            async with reabridge.connect(apart=True, host=HOST, port=PORT) as other:
+                await other._raw.ShowMessageBox("nobody sees this", "a question", 0)
+
+        async with asyncio.timeout(150), asyncio.TaskGroup() as group:
+            group.create_task(idle())
+            with pytest.raises(Error, match="nobody sees this"):
+                await asking()
 
     run(test)
 
@@ -1286,16 +1312,17 @@ def test_renders_to_a_wav_file(tmp_path, at_reaper):
     path = tmp_path / "out.wav"
 
     async def test(project):
+        before = await files_of_other_reapers(project)
         with pytest.raises(Error, match="empty"):
             await project.render(at_reaper(path))
         track, _ = await add_melody(project)
         async with project.edit("add a synth") as edit:
             edit.add_effect(track, "ReaSynth")
-        before = await project._raw.GetSetProjectInfo_String(None, "RENDER_PATTERN", "", False)
+        pattern = await project._raw.GetSetProjectInfo_String(None, "RENDER_PATTERN", "", False)
         last_step = await project._raw.Undo_CanUndo2(None)
         await project.render(at_reaper(path))
         assert await project._raw.Undo_CanUndo2(None) == last_step
-        assert await project._raw.GetSetProjectInfo_String(None, "RENDER_PATTERN", "", False) == before
+        assert await project._raw.GetSetProjectInfo_String(None, "RENDER_PATTERN", "", False) == pattern
         with wave.open(str(path)) as audio:
             assert audio.getnframes() / audio.getframerate() == pytest.approx(6 + 1, abs=0.1)  # 12 quarters, and the tail
             assert any(audio.readframes(audio.getnframes()))
@@ -1313,7 +1340,7 @@ def test_renders_to_a_wav_file(tmp_path, at_reaper):
         for other in others:
             with wave.open(str(other)) as audio:
                 assert any(audio.readframes(audio.getnframes()))
-        await nothing_is_left_of_another_reaper(project)
+        await nothing_is_left(project, before)
 
     run(test)
 

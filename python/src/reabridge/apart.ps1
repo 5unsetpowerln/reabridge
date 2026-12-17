@@ -27,18 +27,24 @@ public static class Apart {
     [DllImport("user32.dll")] static extern bool EnumDesktopWindows(IntPtr desktop, Visit visit, IntPtr data);
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr window, Visit visit, IntPtr data);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window, uint relation);
     [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr window, out int process);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int InternalGetWindowText(IntPtr window, StringBuilder text, int size);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int size);
 
     static string Text(IntPtr window) { var text = new StringBuilder(1000); InternalGetWindowText(window, text, 1000); return text.ToString(); }
 
+    // The dialogs that wait for an answer. They disable the window they belong to, unlike the
+    // windows of effects, and the one about REAPER that is always open while it is evaluated.
     static List<IntPtr> Dialogs(IntPtr desktop, int process) {
+        const uint Owner = 4;
         var found = new List<IntPtr>();
         EnumDesktopWindows(desktop, (window, data) => {
-            int owner; GetWindowThreadProcessId(window, out owner);
+            int creator; GetWindowThreadProcessId(window, out creator);
             var kind = new StringBuilder(100); GetClassName(window, kind, 100);
-            if (owner == process && IsWindowVisible(window) && kind.ToString() == "#32770") found.Add(window);
+            if (creator == process && IsWindowVisible(window) && kind.ToString() == "#32770"
+                && !IsWindowEnabled(GetWindow(window, Owner))) found.Add(window);
             return true;
         }, IntPtr.Zero);
         return found;
@@ -50,7 +56,7 @@ public static class Apart {
     }
 
     // Runs REAPER until nobody is connected to it any more, or it waits for an answer nobody can
-    // give: a dialog is open and it has done next to nothing for a minute. What the dialog says is
+    // give: a dialog asks for one and it has done next to nothing for a minute. What it says is
     // written to the file problem.
     public static void Run(string command, int port, string problem) {
         var desktop = CreateDesktop("reabridge", IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, IntPtr.Zero);
