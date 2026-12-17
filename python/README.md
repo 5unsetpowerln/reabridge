@@ -37,8 +37,8 @@ What REAPER's window keeps the user from getting wrong, this package keeps progr
 - **Objects stand for what they are, not where they are.** A `Track`, `Item` or `Effect` stays the
   same one when others are added, moved, undone or redone. Using a deleted one raises `Error`.
 - **A project is its file.** It is found by its path at every step, so it does not matter which tab
-  is in front, and another file opened in its tab is never touched. Saving to a new path and
-  rendering refuse to overwrite a file.
+  is in front, and another file opened in its tab is never touched. Saving to a new path refuses to
+  overwrite a file, and so does rendering unless it is told to.
 - **Values are checked when they are made.** There is no `Note` with pitch 128.
 - **Changes made elsewhere are not overwritten unseen.** `change_notes` and `change_state` give what is
   there when the edit is done, and start over if it changes at that moment.
@@ -103,6 +103,23 @@ undoing such an edit may not bring the old values back.
 REAPER that renders the copy and ends. The one in use keeps its windows and goes on working. The other
 one loads the effects first, which takes some seconds with large instruments, and needs the memory for
 them again. It waits two more seconds before it starts, as some effects are not ready when they are loaded.
+
+Render everything that is needed at one time in one call, so that the effects are loaded only once:
+
+```python
+await project.render(
+    "/songs/check/mix.wav",
+    Solo("/songs/check/guitar.wav", guitar),  # this track alone, through its folders and the master
+    Solo("/songs/check/drums.wav", kick, snare),
+    start=96,  # quarter notes, as everywhere
+    end=160,
+    overwrite=True,  # the files of the last check
+)
+```
+
+A note held over the start is played from there, but the echoes of what came before it are missing. A file
+that holds nothing but silence raises `Error` once all are rendered, as an instrument may have failed to
+play; `allow_silence=True` is for when silence may be right.
 
 Some instruments have several versions of each hit and play them in turn, such as MODO DRUM. They begin with
 the first whenever they are loaded, so rendering again gives the same sound. `project.render(first, second,

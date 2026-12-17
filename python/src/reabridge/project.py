@@ -36,6 +36,7 @@ from .values import (
 
 if TYPE_CHECKING:
     from .edit import Edit
+    from .render import Solo
 
 # How often to start over when the project changes while it is being read or edited.
 ATTEMPTS = 5
@@ -415,13 +416,31 @@ class Project:
             if opened and not await self._raw.GetPlayState():
                 await self._raw.Audio_Quit()
 
-    async def render(self, path: str | os.PathLike[str], *more: str | os.PathLike[str]) -> None:
-        """Renders the whole project through the master track to a new 24-bit WAV file.
+    async def render(
+        self,
+        output: str | os.PathLike[str] | Solo,
+        *more: str | os.PathLike[str] | Solo,
+        start: float = 0.0,
+        end: float | None = None,
+        overwrite: bool = False,
+        allow_silence: bool = False,
+    ) -> None:
+        """Renders the project through the master track to new 24-bit WAV files.
 
-        path is an absolute path on the machine REAPER runs on, where no file exists yet. With
-        more of them, it is rendered once to each, one after the other. The effects are loaded only
-        once, so instruments that play several versions of a hit in turn, such as MODO DRUM, go on
-        with the next version, while the first file is the same whenever it is rendered.
+        An output is an absolute path on the machine REAPER runs on, or a Solo, which has the path
+        and the tracks to hear alone. Where a file exists already, this raises Error unless
+        overwrite is set. With more outputs, they are rendered one after the other. The effects are
+        loaded only once, which makes this faster than a call for each, and instruments that play
+        several versions of a hit in turn, such as MODO DRUM, go on with the next version, while
+        the first file is the same whenever it is rendered.
+
+        start and end are positions in quarter notes. Without an end, a second is added after the
+        last item for the sound to fade out; with one, the file ends right there. A note held over
+        the start is played from there, and the echoes of what was before it are missing.
+
+        When every sample of a file is 0, this raises Error once all are rendered, and leaves the
+        files. Set allow_silence where silence may be right.
+
         Another REAPER is started to render a copy of the project as it is now, so the one in use
         can be worked with meanwhile, and the project changed. When the other one cannot write
         there it shows an error, and this waits until someone closes it, or on Windows, where
@@ -429,7 +448,7 @@ class Project:
         """
         from .render import render
 
-        await _translate(render(self, [path, *more]))
+        await _translate(render(self, [output, *more], start, end, overwrite, allow_silence))
 
     async def _batch(self) -> tuple[raw.Batch, raw.Call]:
         """A batch, and the project to use in it.

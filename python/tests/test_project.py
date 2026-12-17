@@ -11,7 +11,7 @@ from dataclasses import replace
 import pytest
 
 import reabridge
-from reabridge import Audio, AudioItem, Controller, Effect, EffectState, Error, MidiItem, Note, Point, Send, Tempo
+from reabridge import Audio, AudioItem, Controller, Effect, EffectState, Error, MidiItem, Note, Point, Send, Solo, Tempo
 
 HOST = os.environ.get("REABRIDGE_HOST", reabridge.raw.client.DEFAULT_HOST)
 PORT = int(os.environ.get("REABRIDGE_PORT", reabridge.raw.client.DEFAULT_PORT))
@@ -1318,10 +1318,149 @@ def test_renders_to_a_wav_file(tmp_path, at_reaper):
     run(test)
 
 
+def samples(path):
+    """Of the left channel, and how many there are in a second."""
+    with wave.open(str(path)) as audio:
+        data = audio.readframes(audio.getnframes())
+        size = audio.getnchannels() * 3
+        return [int.from_bytes(data[i : i + 3], "little", signed=True) for i in range(0, len(data), size)], audio.getframerate()
+
+
+def heard(path, pitch):
+    """Whether a note of this pitch sounds in the first half second."""
+    values, rate = samples(path)
+    values = values[: rate // 2]
+    turns = [2 * math.pi * 440 * 2 ** ((pitch - 69) / 12) * i / rate for i in range(len(values))]
+    level = math.hypot(*(sum(map(math.prod, zip(values, map(f, turns)))) for f in (math.sin, math.cos))) / len(values)
+    return level > 2**23 / 1000
+
+
+def test_renders_tracks_alone_and_a_part_of_the_project(tmp_path, at_reaper):
+    async def test(project):
+        async with project.edit("add") as edit:
+            edit.set_tempo(Tempo(120))
+            first, folder = edit.add_track("first"), edit.add_track("folder")
+            second = edit.add_track("second", into=folder)
+            for track, pitch in ((first, 60), (second, 67)):
+                edit.add_effect(track, "ReaSynth")
+                edit.add_midi_item(track, start=0, length=8, notes=[Note(0, 8, pitch)])
+            edit.set_track(first, soloed=True)  # by the user, which counts where no Solo is asked for
+        last_step = await project._raw.Undo_CanUndo2(None)
+        names = ["as it is", "first", "second", "folder", "both"]
+        files = {name: tmp_path / f"{name}.wav" for name in names}
+        paths = {name: at_reaper(file) for name, file in files.items()}
+        await project.render(
+            paths["as it is"],
+            Solo(paths["first"], first),
+            Solo(paths["second"], second),
+            Solo(paths["folder"], folder),
+            Solo(paths["both"], first, second),
+            start=3,
+            end=5,
+        )
+        notes = {name: (heard(file, 60), heard(file, 67)) for name, file in files.items()}
+        assert notes == {
+            "as it is": (True, False),
+            "first": (True, False),
+            "second": (False, True),
+            "folder": (False, True),
+            "both": (True, True),
+        }
+        for file in files.values():
+            values, rate = samples(file)
+            assert len(values) == rate  # 2 quarters
+        assert await project._raw.Undo_CanUndo2(None) == last_step
+        assert [(await track.read()).soloed for track in (first, second, folder)] == [True, False, False]
+
+        path = at_reaper(tmp_path / "end.wav")
+        await project.render(path, start=6)
+        values, rate = samples(tmp_path / "end.wav")
+        assert len(values) == 2 * rate  # 2 quarters, and the tail
+
+        path = at_reaper(tmp_path / "no.wav")
+        with pytest.raises(Error, match="ends before"):
+            await project.render(path, start=8)
+        with pytest.raises(ValueError, match="after start"):
+            await project.render(path, start=4, end=4)
+        with pytest.raises(ValueError, match="at least one"):
+            Solo(path)
+        with pytest.raises(TypeError):
+            Solo(path, await project.master())
+        async with project.edit("remove") as edit:
+            edit.remove(second)
+        with pytest.raises(Error, match="no longer exists"):
+            await project.render(Solo(path, second))
+        assert not (tmp_path / "no.wav").exists()
+
+    run(test)
+
+
+def test_a_file_begins_without_the_sound_of_the_one_before(tmp_path, at_reaper):
+    async def test(project):
+        async with project.edit("add") as edit:
+            edit.set_tempo(Tempo(120))
+            loud, quiet = edit.add_track("loud"), edit.add_track("quiet")
+            for track, start in ((loud, 0), (quiet, 3)):
+                edit.add_midi_item(track, start=start, length=4 - start, notes=[Note(0, 4 - start, 60)])
+                edit.add_effect(track, "ReaSynth")
+                edit.add_effect(track, "ReaDelay")
+                edit.add_effect(track, "ReaVerbate")
+        files = [tmp_path / "loud.wav", tmp_path / "quiet.wav"]
+        await project.render(Solo(at_reaper(files[0]), loud), Solo(at_reaper(files[1]), quiet), end=4)
+        (before, rate), (values, _) = map(samples, files)
+        assert any(before[-rate // 10 :])
+        assert not any(values[:rate])
+        assert any(values[rate:])
+
+    run(test)
+
+
+def test_tells_when_only_silence_was_rendered(tmp_path, at_reaper):
+    async def test(project):
+        async with project.edit("add") as edit:
+            track, empty = edit.add_track("synth"), edit.add_track("empty")
+            edit.add_effect(track, "ReaSynth")
+            edit.add_midi_item(track, start=0, length=2, notes=[Note(0, 1, 60)])
+        silent, sound = tmp_path / "silent.wav", tmp_path / "sound.wav"
+        outputs = [Solo(at_reaper(silent), empty), at_reaper(sound)]
+        with pytest.raises(Error, match="silence.*silent.wav$"):
+            await project.render(*outputs)
+        assert not any(samples(silent)[0]) and any(samples(sound)[0])
+        await project.render(*outputs, overwrite=True, allow_silence=True)
+        for name, volume in (("faint", -125), ("clipped", 12)):
+            async with project.edit(name) as edit:
+                edit.set_track(track, volume_db=volume)
+            await project.render(at_reaper(tmp_path / f"{name}.wav"))
+        assert max(samples(tmp_path / "faint.wav")[0]) < 10
+        assert max(samples(tmp_path / "clipped.wav")[0]) == 2**23 - 1
+
+    run(test)
+
+
+def test_renders_over_a_file_only_when_told_to(tmp_path, at_reaper):
+    async def test(project):
+        async with project.edit("add") as edit:
+            track = edit.add_track("synth")
+            edit.add_effect(track, "ReaSynth")
+            edit.add_midi_item(track, start=0, length=2, notes=[Note(0, 1, 60)])
+        files = [tmp_path / name for name in ("a.wav", "it's (b) %PATH% \u2019c\u2019 !.wav")]
+        other = tmp_path / "other.wav"
+        for file in (*files, other):
+            file.write_bytes(b"old")
+        with pytest.raises(Error, match="already exists"):
+            await project.render(*map(at_reaper, files))
+        assert [file.read_bytes() for file in files] == [b"old"] * 2
+        await project.render(*map(at_reaper, files), overwrite=True)
+        assert all(any(samples(file)[0]) for file in files)
+        assert other.read_bytes() == b"old"
+
+    run(test)
+
+
 def test_sends_carry_the_sound(tmp_path, at_reaper):
     async def loudest(project, name):
         path = tmp_path / name
-        await project.render(at_reaper(path))
+        await project.render(at_reaper(path), allow_silence=True)
         with wave.open(str(path)) as audio:
             data = audio.readframes(audio.getnframes())
         samples = [abs(int.from_bytes(data[i : i + 3], "little", signed=True)) for i in range(0, len(data), 3)]

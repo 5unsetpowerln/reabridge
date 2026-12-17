@@ -20,6 +20,7 @@ from . import raw
 from .automation import Point
 from .edit import Edit
 from .project import AudioItem, Effect, Item, MasterTrack, MidiItem, Project, Track, connect
+from .render import Solo
 from .sends import Send
 from .values import Audio, Controller, EffectParameter, EffectState, Error, ItemState, Note, Tempo, TrackState
 
@@ -40,6 +41,7 @@ __all__ = [
     "Point",
     "Project",
     "Send",
+    "Solo",
     "Tempo",
     "Track",
     "TrackState",

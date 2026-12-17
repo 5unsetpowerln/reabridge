@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 _NEW_PROJECT_TAB = 40859
 _NAME_THE_PROJECT = 8  # without it, Main_SaveProjectEx writes a copy
 _TABS_AT_ONCE = 16
+_MILLISECONDS_TO_DELETE = 20000
 
 
 def _flavor(path: str):
@@ -70,6 +71,32 @@ async def _is_directory(r: raw.Reaper, path: str) -> bool:
             return False
         if normcase(entry) == normcase(name):
             return True
+
+
+def quote_for_shell(path: str) -> str:
+    """For ExecProcess on Linux, which knows both quotation marks, but nothing that would escape one."""
+    if '"' in path and "'" in path:
+        raise Error(f"REAPER cannot name {path} to another program, as it has both quotation marks")
+    return f"'{path}'" if '"' in path else f'"{path}"'
+
+
+def quote_for_powershell(text: str) -> str:
+    """PowerShell takes the curved quotation marks for straight ones."""
+    return "'" + re.sub("(['\u2018-\u201b])", r"\1\1", text) + "'"
+
+
+async def delete_file(r: raw.Reaper, path: str) -> None:
+    """Has REAPER run a program that does it, as its API cannot. REAPER stands still meanwhile."""
+    if path.startswith("/"):
+        command = f"/bin/rm -f -- {quote_for_shell(path)}"
+    else:
+        command = (
+            "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden "
+            f'-Command "Remove-Item -LiteralPath {quote_for_powershell(path)}"'
+        )
+    await r.ExecProcess(command, _MILLISECONDS_TO_DELETE)
+    if await r.file_exists(path):
+        raise Error(f"{path} cannot be deleted; another program may have it open")
 
 
 async def make_directory_of(r: raw.Reaper, path: str) -> None:

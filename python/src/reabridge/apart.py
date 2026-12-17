@@ -18,7 +18,7 @@ from pathlib import Path
 import capnp
 
 from . import raw
-from .files import join_path, make_directory_of, split_path
+from .files import join_path, make_directory_of, quote_for_powershell, quote_for_shell, split_path
 from .values import Error
 
 _NO_WAIT_MINIMIZED = -2  # the timeout of ExecProcess
@@ -83,9 +83,7 @@ def _command(directory: str, *values: str | int) -> str:
     texts = [str(value) for value in values]
     if directory.startswith("/"):
         script = Path(__file__).with_name("apart.sh").read_text(encoding="utf-8")
-        paths = (f"{directory}/reaper", *texts)
-        # ExecProcess knows both quotation marks, but nothing that would escape one.
-        return " ".join([f"/bin/sh -c '{script}'", *(f"'{path}'" if '"' in path else f'"{path}"' for path in paths)])
+        return " ".join([f"/bin/sh -c '{script}'", *map(quote_for_shell, (f"{directory}/reaper", *texts))])
     script = Path(__file__).with_name("apart.ps1").read_text(encoding="utf-8").replace('"', '\\"')
-    arguments = " ".join("'" + value.replace("'", "''") + "'" for value in (f"{directory}\\reaper.exe", *texts))
+    arguments = " ".join(map(quote_for_powershell, (f"{directory}\\reaper.exe", *texts)))
     return f'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "& {{{script}}} {arguments}"'
