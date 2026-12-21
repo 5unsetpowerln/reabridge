@@ -25,9 +25,11 @@ and are run against both REAPER for Linux and REAPER for Windows.
   *Checked by: `test_moves_items_at_any_tempo`,
   `test_notes_keep_their_places_when_a_project_of_another_tempo_is_in_front`.*
 - **S-3** Volumes are in dB, and `-inf` (`SILENCE`) is no sound at all. Values written are from -150
-  to 12 dB, or `-inf`. Parameters of effects, and their automation, are from 0 to 1 over the
-  parameter's range. Pan is from -1 (left) to 1 (right). Channels, MIDI channels included, count from 1.
-  *Checked by: `test_changes_a_track`, `test_rejects_bad_changes_at_once`.*
+  to 12 dB, or `-inf`. Parameters of effects, and their automation, are from 0 to 1 on one scale,
+  the one REAPER calls normalized, which is not always a straight line over the parameter's range.
+  Pan is from -1 (left) to 1 (right). Channels, MIDI channels included, count from 1.
+  *Checked by: `test_changes_a_track`, `test_rejects_bad_changes_at_once`,
+  `test_parameters_and_their_automation_have_one_scale`.*
 - **S-4** Paths are absolute, and name files on the machine REAPER runs on, which may be another one
   than the program's. A path starting with `/` is one of Linux; one starting with a drive letter or
   `\\` is one of Windows, where letter case does not matter. Other spellings of a path stand for the

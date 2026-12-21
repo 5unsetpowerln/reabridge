@@ -84,9 +84,8 @@ async def read_envelope(of: Track | MasterTrack | Effect, name: str) -> Envelope
         else:
             index = (await project._effect_guids(handle)).index(of._guid)
             get = lambda r, create: r.GetFXEnvelope(handle, index, number, create)  # noqa: E731
-            ((_, low, high),) = await of._read(lambda r, index: [r.TrackFX_GetParam(handle, index, number)])
-            span = high - low or 1.0
-            to_raw, from_raw = (lambda value: low + value * span), (lambda value: (value - low) / span)
+            ((_, low, high, middle),) = await of._read(lambda r, index: [r.TrackFX_GetParamEx(handle, index, number)])
+            to_raw, from_raw = _parameter_scale(low, middle, high)
         envelope = await get(project._raw, False)
         if envelope is None:
             if number is None:
@@ -118,6 +117,32 @@ async def read_envelope(of: Track | MasterTrack | Effect, name: str) -> Envelope
         return Envelope(get, chunk, points, active == "1", to_raw, scaling)
 
     return await _retry(attempt)
+
+
+def _parameter_scale(
+    low: float, middle: float, high: float
+) -> tuple[Callable[[float], float], Callable[[float], float]]:
+    """Between a parameter's value from 0 to 1, and the value its automation holds.
+
+    REAPER puts the middle of the range at 0.5, and goes in a straight line from there to either
+    end, as TrackFX_GetParamNormalized does. The middle is not halfway for some, such as gains.
+    """
+    if not low < middle < high:
+        middle = (low + high) / 2
+    if not low < high:
+        return (lambda value: low), (lambda value: 0.0)
+
+    def to_raw(value: float) -> float:
+        if value <= 0.5:
+            return low + 2 * value * (middle - low)
+        return middle + (2 * value - 1) * (high - middle)
+
+    def from_raw(value: float) -> float:
+        if value <= middle:
+            return (value - low) / (middle - low) / 2
+        return 0.5 + (value - middle) / (high - middle) / 2
+
+    return to_raw, from_raw
 
 
 async def scaled(project: Project, scaling: int, values: list[float], back: bool = False) -> list[float]:

@@ -1870,6 +1870,26 @@ def test_automates_tracks_and_effects():
     run(test)
 
 
+def test_parameters_and_their_automation_have_one_scale():
+    async def test(project):
+        async with project.edit("add") as edit:
+            effect = edit.add_effect(edit.add_track("eq"), "ReaEQ")
+        gain = next(p.name for p in await effect.parameters() if p.name.startswith("Gain"))
+        r, track = project._raw, effect.track._existing()
+        index = [p.name for p in await effect.parameters()].index(gain)
+        for value in (0.199, 0.5975, 0.9):
+            async with project.edit("set") as edit:
+                edit.set_parameter(effect, gain, value)
+                edit.change_automation(effect, gain, lambda _: [Point(0, value), Point(4, value)])
+            (held, _, _) = await r.TrackFX_GetParam(track, 0, index)
+            envelope = await r.GetFXEnvelope(track, 0, index, False)
+            (_, automated, *_) = await r.Envelope_Evaluate(envelope, 0.5, 0, 0)
+            assert automated == pytest.approx(held)
+            assert [point.value for point in await effect.automation(gain)] == pytest.approx([value, value])
+
+    run(test)
+
+
 def test_automation_has_only_the_points_it_was_given():
     async def test(project):
         async with project.edit("add") as edit:
