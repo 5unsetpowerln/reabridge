@@ -1521,6 +1521,35 @@ def test_renders_tracks_alone_and_a_part_of_the_project(tmp_path, at_reaper):
     run(test)
 
 
+def test_renders_without_the_effects_of_the_master_track(tmp_path, at_reaper):
+    async def test(project):
+        master = await project.master()
+        async with project.edit("add") as edit:
+            track = edit.add_track("note")
+            edit.add_effect(track, "ReaSynth")
+            edit.add_midi_item(track, start=0, length=4, notes=[Note(0, 4, 60)])
+            quiet = edit.add_effect(master, "JS: Volume Adjustment")
+        async with project.edit("quiet") as edit:
+            edit.set_parameter(quiet, (await quiet.parameters())[0].name, 0.0)
+        files = {name: tmp_path / f"{name}.wav" for name in ("through", "without")}
+        try:
+            await project.render(
+                Solo(at_reaper(files["through"]), track),
+                Solo(at_reaper(files["without"]), track, master_effects=False),
+                end=2,
+                allow_silence=True,
+            )
+            assert await project._raw.GetMediaTrackInfo_Value(master._existing(), "I_FXEN") == 1.0
+        finally:  # the master track stays for the other tests
+            async with project.edit("remove") as edit:
+                edit.remove(quiet)
+        assert not heard(files["through"], 60) and heard(files["without"], 60)
+        with pytest.raises(TypeError, match="True or False"):
+            Solo(at_reaper(files["without"]), track, master_effects=None)
+
+    run(test)
+
+
 def test_a_file_begins_without_the_sound_of_the_one_before(tmp_path, at_reaper):
     async def test(project):
         async with project.edit("add") as edit:

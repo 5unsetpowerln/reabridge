@@ -263,8 +263,10 @@ and are run against both REAPER for Linux and REAPER for Windows.
   `test_renders_to_a_wav_file` (several outputs). The versions of hits are untested.*
 - **R-4** In the file of a `Solo`, only its tracks are heard, as with their solo buttons on: through
   their folders, what they send to and the master track. A folder is heard with what is in it. A plain
-  path is rendered with the solos the project has. *Checked by:
-  `test_renders_tracks_alone_and_a_part_of_the_project`. What soloed tracks send is untested.*
+  path is rendered with the solos the project has. A `Solo` with `master_effects=False` leaves out the
+  effects of the master track, but not its volume and pan, and the project keeps them. *Checked by:
+  `test_renders_tracks_alone_and_a_part_of_the_project`,
+  `test_renders_without_the_effects_of_the_master_track`. What soloed tracks send is untested.*
 - **R-5** `start` and `end` choose the part to render. With `end`, the file ends right there; without,
   it goes on one second past the end of the project, which is its last item, marker, region or tempo
   marker. A note held over `start` is played from there.

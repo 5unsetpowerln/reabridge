@@ -40,20 +40,25 @@ class Solo:
     """A file for Project.render() in which only these tracks are heard, as with their solo buttons on.
 
     They sound as they do in the mix: through the folders they are in, what they send to, and the
-    master. A folder is heard with the tracks in it.
+    master. A folder is heard with the tracks in it. With master_effects=False, the effects of the
+    master track are left out, though not its volume and pan.
     """
 
     path: str | os.PathLike[str]
     tracks: tuple[Track, ...]
+    master_effects: bool
 
-    def __init__(self, path: str | os.PathLike[str], *tracks: Track):
+    def __init__(self, path: str | os.PathLike[str], *tracks: Track, master_effects: bool = True):
         if not tracks:
             raise ValueError("a Solo needs at least one track")
         for track in tracks:
             if not isinstance(track, Track):
                 raise TypeError(f"{track!r} is not a track")
+        if not isinstance(master_effects, bool):
+            raise TypeError(f"master_effects is True or False, not {master_effects!r}")
         object.__setattr__(self, "path", path)
         object.__setattr__(self, "tracks", tracks)
+        object.__setattr__(self, "master_effects", master_effects)
 
 
 async def render(
@@ -66,6 +71,7 @@ async def render(
 ) -> None:
     files = [check_path(output.path if isinstance(output, Solo) else output, ".wav") for output in outputs]
     solos = [output.tracks if isinstance(output, Solo) else () for output in outputs]
+    through_master = [output.master_effects if isinstance(output, Solo) else True for output in outputs]
     if len({same_file(file) for file in files}) < len(files):
         raise ValueError("two of the files are the same")
     if any("$" in split_path(file)[1] for file in files):
@@ -104,8 +110,11 @@ async def render(
             await other.GetSetProjectInfo(None, key, value, True)
         await other.GetSetProjectInfo_String(None, "RENDER_FORMAT", _WAV_24_BIT, True)
         tracks = await _tracks(other)
+        master = await other.GetMasterTrack(None)
+        effects_on = await other.GetMediaTrackInfo_Value(master, "I_FXEN")
         await asyncio.sleep(_SECONDS_TO_PREPARE)
-        for file, solo in zip(files, solos):
+        for file, solo, through in zip(files, solos, through_master):
+            await other.SetMediaTrackInfo_Value(master, "I_FXEN", effects_on if through else 0.0)
             if missing := [track for track in solo if track._guid not in tracks]:
                 raise Error(f"{missing[0]!r} no longer exists")
             soloed = {track._guid for track in solo}
