@@ -194,12 +194,49 @@ class TrackState:
     frozen: bool  # whether it plays a recording of its items and effects, as edit.freeze() makes it
 
 
+# The shape and curve REAPER holds for each, fading in and fading out. They were measured: REAPER
+# gives the same pair a curve backwards in time in a fade out only for some shapes.
+FADE_SHAPES = {
+    "linear": ((0, 0.0), (0, 0.0)),
+    "fast start": ((1, 0.0), (1, 0.0)),  # 1 - (1 - x)^2
+    "fast end": ((2, 1.0), (2, -1.0)),  # x^2
+    "steep fast start": ((3, -1.0), (4, 1.0)),
+    "steep fast end": ((4, 1.0), (3, -1.0)),
+    "slow start and end": ((5, 0.0), (5, 0.0)),  # 3x^2 - 2x^3
+    "steep slow start and end": ((6, 0.0), (6, 0.0)),
+}
+
+
+@dataclass(frozen=True)
+class Fade:
+    """How an item fades in from its start, or out to its end, over a length in quarter notes.
+
+    The shape says how a fade in rises: "linear", "fast start", "fast end", "steep fast start",
+    "steep fast end", "slow start and end" or "steep slow start and end". A fade out falls the same
+    way backwards in time, so two overlapping items with the same Fade cross evenly. "linear" keeps
+    the level of a crossfade between takes of the same sound, and "fast start" keeps the power of
+    one between unrelated sounds within about half a dB. A shape set in REAPER's window that is none
+    of these reads as None. Fades are heard on audio items; on a MIDI item, REAPER does not apply them
+    to what the instrument plays.
+    """
+
+    length: float = 0.0  # no fade when 0
+    shape: str = "linear"
+
+    def __post_init__(self) -> None:
+        check_number("length", self.length, 0.0)
+        if self.shape not in FADE_SHAPES:
+            raise ValueError(f"shape is one of {list(FADE_SHAPES)}, not {self.shape!r}")
+
+
 @dataclass(frozen=True)
 class ItemState:
     name: str
     start: float
     length: float
     muted: bool
+    fade_in: Fade = Fade()
+    fade_out: Fade = Fade()
 
 
 @dataclass(frozen=True)

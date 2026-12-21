@@ -19,12 +19,14 @@ from .automation import Point, read_envelope
 from .script import effect_lines, read_script
 from .sends import Send, read_routing
 from .values import (
+    FADE_SHAPES,
     SHAPES,
     Audio,
     Controller,
     EffectParameter,
     EffectState,
     Error,
+    Fade,
     ItemState,
     Note,
     Tempo,
@@ -159,18 +161,45 @@ class Item(_Object):
         r = self._project._raw
 
         async def read() -> ItemState:
-            position, length, muted = await self._project._read(
-                lambda r, _: [r.GetMediaItemInfo_Value(item, key) for key in ("D_POSITION", "D_LENGTH", "B_MUTE")]
+            position, length, muted, *fades = await self._project._read(
+                lambda r, _: [r.GetMediaItemInfo_Value(item, key) for key in ("D_POSITION", "D_LENGTH", "B_MUTE", *_FADE_KEYS)]
             )
-            start, end = await self._project._read(
-                lambda r, project: [r.TimeMap2_timeToQN(project, position), r.TimeMap2_timeToQN(project, position + length)]
+            fade_in, fade_out = fades[0:3], fades[3:6]
+            start, end, faded_in, fading_out = await self._project._read(
+                lambda r, project: [
+                    r.TimeMap2_timeToQN(project, position),
+                    r.TimeMap2_timeToQN(project, position + length),
+                    r.TimeMap2_timeToQN(project, position + fade_in[0]),
+                    r.TimeMap2_timeToQN(project, position + length - fade_out[0]),
+                ]
             )
             name = ""
             if await r.CountTakes(item):
                 _, name = await r.GetSetMediaItemTakeInfo_String(r.GetActiveTake(item), "P_NAME", "", False)
-            return ItemState(name, start, end - start, bool(muted))
+            return ItemState(
+                name,
+                start,
+                end - start,
+                bool(muted),
+                _fade(faded_in - start, *fade_in[1:], fading_in=True),
+                _fade(end - fading_out, *fade_out[1:], fading_in=False),
+            )
 
         return await _translate(read())
+
+
+# Of an item, for fading in and then out: the length in seconds, the shape and the curve.
+_FADE_KEYS = ("D_FADEINLEN", "C_FADEINSHAPE", "D_FADEINDIR", "D_FADEOUTLEN", "C_FADEOUTSHAPE", "D_FADEOUTDIR")
+
+
+def _fade(length: float, shape: float, curve: float, fading_in: bool) -> Fade:
+    if length <= 1e-9:
+        return Fade()
+    for name, pairs in FADE_SHAPES.items():
+        held_shape, held_curve = pairs[0 if fading_in else 1]
+        if held_shape == shape and abs(held_curve - curve) < 1e-6:
+            return Fade(length, name)
+    return _existing(Fade, length=length, shape=None)
 
 
 class MidiItem(Item):

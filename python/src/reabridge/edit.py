@@ -21,12 +21,14 @@ from .project import ATTEMPTS, CUSTOM_COLOR, MAX_STATE, STATE_KEYS, TAKEN_BACK, 
 from .script import effect_lines, read_script, with_script
 from .sends import MAX_CHANNELS, Routing, Send, SendInReaper, read_routing
 from .values import (
+    FADE_SHAPES,
     SHAPES,
     SILENCE,
     Audio,
     Controller,
     EffectState,
     Error,
+    Fade,
     Note,
     Tempo,
     check_color,
@@ -377,8 +379,10 @@ class Edit:
         start: float | None = None,
         length: float | None = None,
         muted: bool | None = None,
+        fade_in: Fade | None = None,
+        fade_out: Fade | None = None,
     ) -> None:
-        """Changes what is given of an item. Its notes move with it."""
+        """Changes what is given of an item. Its notes move with it. Fade() takes a fade away."""
         self._check(item, Item)
         if name is not None:
             check_text("name", name)
@@ -386,22 +390,41 @@ class Edit:
             check_number("start", start, 0.0)
         if length is not None:
             check_length("length", length)
+        for fade in (fade_in, fade_out):
+            if fade is not None and not isinstance(fade, Fade):
+                raise TypeError(f"{fade!r} is not a Fade")
 
         async def change(r: _Recorder) -> None:
             handle = r.handle(item)
-            if start is not None or length is not None:
+            if start is not None or length is not None or fade_in is not None or fade_out is not None:
                 if item._handle is None:
-                    raise ValueError("give the place of a new item to the method that adds it")
+                    raise ValueError("give the place of a new item to the method that adds it, and its fades in a later edit")
                 if r.tempo_set:
-                    raise ValueError("move or resize items and set the tempo in separate edits")
+                    raise ValueError("move or resize items, or fade them, and set the tempo in separate edits")
                 state = await item.read()
                 begin = state.start if start is None else start
                 end = begin + (state.length if length is None else length)
-                begin_time, end_time = await self._project._read(
-                    lambda r, project: [r.TimeMap2_QNToTime(project, begin), r.TimeMap2_QNToTime(project, end)]
+                fades = (state.fade_in if fade_in is None else fade_in, state.fade_out if fade_out is None else fade_out)
+                if fades[0].length + fades[1].length > end - begin + 1e-9:
+                    raise ValueError(f"the fades of {item!r} would be longer than it")
+                begin_time, end_time, faded_in, fading_out = await self._project._read(
+                    lambda r, project: [
+                        r.TimeMap2_QNToTime(project, begin),
+                        r.TimeMap2_QNToTime(project, end),
+                        r.TimeMap2_QNToTime(project, begin + fades[0].length),
+                        r.TimeMap2_QNToTime(project, end - fades[1].length),
+                    ]
                 )
-                r.require.SetMediaItemInfo_Value(handle, "D_POSITION", begin_time)
-                r.require.SetMediaItemInfo_Value(handle, "D_LENGTH", end_time - begin_time)
+                if start is not None or length is not None:
+                    r.require.SetMediaItemInfo_Value(handle, "D_POSITION", begin_time)
+                    r.require.SetMediaItemInfo_Value(handle, "D_LENGTH", end_time - begin_time)
+                for fading_in, fade, seconds in ((True, fade_in, faded_in - begin_time), (False, fade_out, end_time - fading_out)):
+                    if fade is not None:
+                        shape, curve = FADE_SHAPES[fade.shape][0 if fading_in else 1]
+                        kind = "IN" if fading_in else "OUT"
+                        r.require.SetMediaItemInfo_Value(handle, f"D_FADE{kind}LEN", seconds)
+                        r.require.SetMediaItemInfo_Value(handle, f"C_FADE{kind}SHAPE", float(shape))
+                        r.attempt.SetMediaItemInfo_Value(handle, f"D_FADE{kind}DIR", curve)
             if muted is not None:
                 r.require.SetMediaItemInfo_Value(handle, "B_MUTE", float(bool(muted)))
             if name is not None:

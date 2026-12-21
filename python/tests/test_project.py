@@ -13,7 +13,7 @@ import capnp
 import pytest
 
 import reabridge
-from reabridge import Audio, AudioItem, Controller, Effect, EffectState, Error, MidiItem, Note, Point, Send, Solo, Tempo
+from reabridge import Audio, AudioItem, Controller, Effect, EffectState, Error, Fade, MidiItem, Note, Point, Send, Solo, Tempo
 
 HOST = os.environ.get("REABRIDGE_HOST", reabridge.raw.client.DEFAULT_HOST)
 PORT = int(os.environ.get("REABRIDGE_PORT", reabridge.raw.client.DEFAULT_PORT))
@@ -1568,6 +1568,48 @@ def test_renders_without_the_effects_of_the_master_track(tmp_path, at_reaper):
         assert not heard(files["through"], 60) and heard(files["without"], 60)
         with pytest.raises(TypeError, match="True or False"):
             Solo(at_reaper(files["without"]), track, master_effects=None)
+
+    run(test)
+
+
+def test_fades_items_in_and_out(tmp_path, at_reaper):
+    def level(values, rate, second):  # of a steady tone, around a moment
+        window = values[int((second - 0.01) * rate) : int((second + 0.01) * rate)]
+        return math.sqrt(sum(value * value for value in window) / len(window))
+
+    async def test(project):
+        async with project.edit("add") as edit:
+            edit.set_tempo(Tempo(120))
+            synth = edit.add_track("synth")
+            edit.add_effect(synth, "ReaSynth")
+            edit.add_midi_item(synth, start=0, length=8, notes=[Note(0, 8, 69)])
+        tone = tmp_path / "tone.wav"
+        await project.render(at_reaper(tone), end=8)
+        async with project.edit("record") as edit:  # fades are heard on audio, not on what MIDI plays
+            edit.remove(synth)
+            item = edit.add_audio_item(edit.add_track("tone"), Audio(at_reaper(tone)), start=0)
+        async with project.edit("fade") as edit:
+            edit.set_item(item, fade_in=Fade(2, "fast start"), fade_out=Fade(4, "fast end"))
+        state = await item.read()
+        assert (state.fade_in.shape, state.fade_out.shape) == ("fast start", "fast end")
+        assert (state.fade_in.length, state.fade_out.length) == (pytest.approx(2), pytest.approx(4))
+        assert (state.start, state.length) == (pytest.approx(0), pytest.approx(8))
+
+        file = tmp_path / "faded.wav"
+        await project.render(at_reaper(file), end=8)
+        values, rate = samples(file)
+        steady = level(values, rate, 1.5)
+        assert level(values, rate, 0.5) / steady == pytest.approx(0.75, abs=0.05)  # 1 - (1 - x)^2 halfway in
+        assert level(values, rate, 3.0) / steady == pytest.approx(0.25, abs=0.05)  # x^2 backwards halfway out
+
+        async with project.edit("unfade") as edit:
+            edit.set_item(item, fade_in=Fade())
+        assert (await item.read()).fade_in == Fade() and (await item.read()).fade_out.shape == "fast end"
+        with pytest.raises(ValueError, match="longer than it"):
+            async with project.edit("too long") as edit:
+                edit.set_item(item, fade_in=Fade(5))
+        with pytest.raises(ValueError, match="shape is one of"):
+            Fade(1, "sudden")
 
     run(test)
 

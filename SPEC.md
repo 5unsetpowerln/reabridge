@@ -224,7 +224,11 @@ and are run against both REAPER for Linux and REAPER for Windows.
   does. A file REAPER cannot read, and a start past the end of the file, are refused. `set_audio`
   keeps the place, length, fades and name of the item. *Checked by: `test_places_audio_files`,
   `test_reads_what_an_audio_item_plays`.*
-- **E-20** `set_item` moves an item with its notes. *Checked by: `test_moves_items_at_any_tempo`.*
+- **E-20** `set_item` moves an item with its notes. It fades an item that exists in and out over
+  quarter notes, in one of the shapes `Fade` names, and refuses fades longer than the item. A fade out
+  is the fade in of the same shape backwards in time. *Checked by: `test_moves_items_at_any_tempo`,
+  `test_fades_items_in_and_out`. A fade with a shape REAPER's window set reads as `None`, which is
+  untested.*
 - **E-21** `change_notes` and `change_controllers` rewrite only what differs, and keep the other
   events of the item. *Checked by: `test_changes_only_the_notes_that_differ`, `test_changes_controllers`,
   `test_pitch_bend_is_heard`.*

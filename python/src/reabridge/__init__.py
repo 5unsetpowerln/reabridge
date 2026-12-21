@@ -26,7 +26,7 @@ from .edit import Edit
 from .project import AudioItem, Effect, Item, MasterTrack, MidiItem, Project, Track, connect
 from .render import Solo
 from .sends import Send
-from .values import Audio, Controller, EffectParameter, EffectState, Error, ItemState, Note, Tempo, TrackState, Transport
+from .values import Audio, Controller, EffectParameter, EffectState, Error, Fade, ItemState, Note, Tempo, TrackState, Transport
 
 __all__ = [
     "Audio",
@@ -37,6 +37,7 @@ __all__ = [
     "EffectParameter",
     "EffectState",
     "Error",
+    "Fade",
     "Item",
     "ItemState",
     "MasterTrack",
