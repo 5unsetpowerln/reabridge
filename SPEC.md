@@ -228,9 +228,13 @@ and are run against both REAPER for Linux and REAPER for Windows.
 
 ### 5.5 Effects and automation
 
-- **E-22** `add_effect` adds an effect by its name in REAPER at the end of the chain, and refuses a
-  name REAPER has no effect for. The same edit can give it parameters, a state and automation.
-  *Checked by: `test_effects_keep_their_identity`, `test_sets_up_an_effect_in_the_edit_that_adds_it`.*
+- **E-22** `add_effect` adds an effect by its name in REAPER to a track or the master track, before
+  another effect of that chain or at its end, and refuses a name REAPER has no effect for. The same
+  edit can give it parameters, a state and automation. `move_effect` moves an effect before another
+  one of its chain or to its end, and it stays the same effect, with its parameters, state and
+  automation. Effects are placed after all else the edit does, so its other changes find them where
+  they were. *Checked by: `test_effects_keep_their_identity`,
+  `test_sets_up_an_effect_in_the_edit_that_adds_it`, `test_places_and_moves_effects`.*
 - **E-23** A parameter set in an edit is held by the effect when the edit is done, so that undo and
   redo give it back. *Checked by: `test_parameters_taken_late_are_in_the_undo_history`,
   `test_effects_without_a_state_take_parameters`.*

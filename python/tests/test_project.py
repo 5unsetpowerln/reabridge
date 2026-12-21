@@ -1870,6 +1870,55 @@ def test_automates_tracks_and_effects():
     run(test)
 
 
+def test_places_and_moves_effects():
+    async def test(project):
+        async with project.edit("add") as edit:
+            track, other = edit.add_track("chain"), edit.add_track("other")
+            first, second = edit.add_effect(track, "ReaEQ"), edit.add_effect(track, "ReaComp")
+            elsewhere = edit.add_effect(other, "ReaEQ")
+        wet = (await first.parameters())[0].name
+        moved = (await second.parameters())[0].name
+        async with project.edit("automate") as edit:
+            edit.change_automation(second, moved, lambda _: [Point(0, 0.2), Point(4, 0.8)])
+        async with project.edit("place") as edit:
+            third = edit.add_effect(track, "ReaDelay", before=first)
+            edit.move_effect(second, before=first)
+            edit.set_parameter(first, wet, 0.3)  # found where it was before the edit
+        assert await track.effects() == [third, second, first]
+        assert (await first.parameters())[0].value == pytest.approx(0.3)
+        assert [point.value for point in await second.automation(moved)] == pytest.approx([0.2, 0.8])
+        async with project.edit("to the end") as edit:
+            edit.move_effect(third)
+        assert await track.effects() == [second, first, third]
+        assert await project.undo() == "to the end" and await track.effects() == [third, second, first]
+        assert await project.undo() == "place" and await track.effects() == [first, second]
+
+        master = await project.master()
+        before = await master.effects()
+        async with project.edit("master") as edit:
+            equalizer = edit.add_effect(master, "ReaEQ")
+            compressor = edit.add_effect(master, "ReaComp", before=equalizer)
+        assert await master.effects() == [*before, compressor, equalizer]
+        async with project.edit("remove") as edit:
+            edit.remove(equalizer)
+        assert await master.effects() == [*before, compressor]
+        await project.undo()
+        await project.undo()
+        assert await master.effects() == before
+
+        async with project.edit("wrong") as edit:
+            with pytest.raises(ValueError, match="another track"):
+                edit.move_effect(first, before=elsewhere)
+            with pytest.raises(ValueError, match="itself"):
+                edit.move_effect(first, before=first)
+            edit.move_effect(first)
+            with pytest.raises(ValueError, match="places effects"):
+                edit.remove(first)
+        assert await track.effects() == [second, first]
+
+    run(test)
+
+
 def test_parameters_and_their_automation_have_one_scale():
     async def test(project):
         async with project.edit("add") as edit:

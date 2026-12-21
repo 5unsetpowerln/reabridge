@@ -78,6 +78,7 @@ class Edit:
         self._added: set[int] = set()  # ids of the objects this edit adds
         self._removed: list[Track | Item | Effect] = []
         self._parameters_set: list[Effect] = []
+        self._placements: list[tuple[Effect, Effect | None]] = []  # where effects go, last in the batch
         self._states_set: list[Effect] = []
         self._freezes: list[Track] = []
         self._unfreezes: list[Track] = []
@@ -93,9 +94,9 @@ class Edit:
         self._state = "done"
         if exception_type is not None:
             return
-        if (self._freezes or self._unfreezes) and (self._changes or self._removals):
+        if (self._freezes or self._unfreezes) and (self._changes or self._removals or self._placements):
             raise ValueError("freeze and unfreeze tracks in an edit that changes nothing else")
-        if self._changes or self._removals or self._freezes or self._unfreezes:
+        if self._changes or self._removals or self._placements or self._freezes or self._unfreezes:
             # Stopping halfway would leave the undo history of REAPER open, so a canceled edit is completed first.
             commit = asyncio.ensure_future(self._commit())
             try:
@@ -445,22 +446,40 @@ class Edit:
 
     # Effects
 
-    def add_effect(self, track: Track, name: str) -> Effect:
-        """Adds an effect or instrument at the end of a track's chain, by its name in REAPER.
+    def add_effect(self, track: Track | MasterTrack, name: str, before: Effect | None = None) -> Effect:
+        """Adds an effect or instrument to a track's chain, by its name in REAPER, before another or at the end.
 
         The edit can give it a state, parameters and automation too, which takes effect once it is there.
         """
-        self._check(track, Track)
+        self._check(track, (Track, MasterTrack))
         if not check_text("name", name) or name.upper().startswith("FXADD:"):
             raise ValueError(f"{name!r} does not name an effect")
         effect = Effect(track)
+        self._check_place(effect, before)
         self._add(effect)
 
         async def change(r: _Recorder) -> None:
             await r.add_effect(effect, name)
 
         self._changes.append(change)
+        if before is not None:
+            self._placements.append((effect, before))
         return effect
+
+    def move_effect(self, effect: Effect, before: Effect | None = None) -> None:
+        """Moves an effect before another one of its chain, or to the end. It stays the same effect."""
+        self._check(effect, Effect)
+        self._check_place(effect, before)
+        if effect is before or effect == before:
+            raise ValueError(f"{effect!r} cannot be moved before itself")
+        self._placements.append((effect, before))
+
+    def _check_place(self, effect: Effect, before: Effect | None) -> None:
+        if before is None:
+            return
+        self._check(before, Effect)
+        if before.track != effect.track:
+            raise ValueError(f"{before!r} is on another track than {effect!r}")
 
     def set_parameter(self, effect: Effect, name: str, value: float) -> None:
         """Sets a parameter, by a name Effect.parameters() gives, to a value from 0 to 1.
@@ -558,6 +577,8 @@ class Edit:
         self._check(what, (Track, Item, Effect))
         if id(what) in self._added:
             raise ValueError("an edit cannot remove what it adds")
+        if any(what in placement for placement in self._placements):
+            raise ValueError(f"this edit places effects by {what!r}")
         self._removed.append(what)
 
         async def removal(r: _Recorder) -> None:
@@ -659,6 +680,8 @@ class Edit:
             await recorder.write_states()
             for removal in removals:
                 await removal(recorder)
+            if opens:  # the first batch, which has the changes
+                await recorder.write_placements(self._placements)
             recorder.write_folders()
             await recorder.write_freezes(self._freezes, self._unfreezes)
             recorder.write_selection()
@@ -1081,7 +1104,7 @@ class _Recorder:
 
     # Effects
 
-    async def _chain(self, track: Track) -> list[Effect]:
+    async def _chain(self, track: Track | MasterTrack) -> list[Effect]:
         for known, chain in self._effects:
             if known is track or known == track:
                 return chain
@@ -1107,6 +1130,20 @@ class _Recorder:
         self._explanations.append((added, Error(f"REAPER has no effect named {name!r}")))
         self._created.append((effect, None, self.attempt.TrackFX_GetFXGUID(track, len(chain))))
         chain.append(effect)
+
+    async def write_placements(self, placements: list[tuple[Effect, Effect | None]]) -> None:
+        """Moves effects to their places, after all else, which finds them where they were."""
+        for effect, before in placements:
+            index, chain = await self.effect_index(effect), await self._chain(effect.track)
+            if before is not None and before not in chain:
+                raise Error(f"{before!r}, to place {effect!r} before, no longer exists")
+            place = len(chain) - 1 if before is None else chain.index(before)
+            if before is not None and index < place:
+                place -= 1  # the effect leaves its place first
+            if place != index:
+                handle = self.handle(effect.track)
+                self.require.TrackFX_CopyToTrack(handle, index, handle, place, True)
+                chain.insert(place, chain.pop(index))
 
     async def remove_effect(self, effect: Effect) -> None:
         index = await self.effect_index(effect)
