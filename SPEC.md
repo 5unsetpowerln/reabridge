@@ -357,7 +357,6 @@ reading the code, and are not reproduced by tests unless said.
   several (E-2), the step of the undo history stays open, and what the user does next goes into it.
 - **D-4** A failed freeze of several tracks is taken back with `undo()`, which takes back the last
   step whoever made it, so another program's step may be taken back instead (E-4).
-- **D-7** `Effect.parameters()` reads how many there are and their values at two moments (O-5).
 - **D-9** Only new sends are checked for loops (E-16). Moving tracks into folders, and turning on the
   main send of a track, can still lead sound back to where it came from.
 - **D-10** `render()` refuses two outputs whose names differ only in letter case also on Linux, where

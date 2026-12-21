@@ -242,17 +242,24 @@ class Effect:
     async def parameters(self) -> list[EffectParameter]:
         """The parameters of the effect. The second one of a name gets " (2)" added, and so on."""
         track = self.track._existing()
-        (count,) = await self._read(lambda r, index: [r.TrackFX_GetNumParams(track, index)])
 
-        def record(r: raw.Reaper, index: int) -> list[raw.Call]:
-            calls = []
-            for i in range(count):
-                calls.append(r.TrackFX_GetParamName(track, index, i))
-                calls.append(r.TrackFX_GetParamNormalized(track, index, i))
-                calls.append(r.TrackFX_GetFormattedParamValue(track, index, i))
-            return calls
+        async def attempt() -> list[Any]:
+            (count,) = await self._read(lambda r, index: [r.TrackFX_GetNumParams(track, index)])
 
-        answers = iter(await self._read(record))
+            def record(r: raw.Reaper, index: int) -> list[raw.Call]:
+                calls = [r.TrackFX_GetNumParams(track, index)]  # counted again with the values
+                for i in range(count):
+                    calls.append(r.TrackFX_GetParamName(track, index, i))
+                    calls.append(r.TrackFX_GetParamNormalized(track, index, i))
+                    calls.append(r.TrackFX_GetFormattedParamValue(track, index, i))
+                return calls
+
+            counted, *values = await self._read(record)
+            if counted != count:
+                raise _Changed
+            return values
+
+        answers = iter(await _retry(attempt))
         seen: Counter[str] = Counter()
         parameters = []
         for (_, name), value, (_, text) in zip(answers, answers, answers):
