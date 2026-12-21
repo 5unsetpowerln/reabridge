@@ -194,8 +194,11 @@ and are run against both REAPER for Linux and REAPER for Windows.
 - **E-17** `freeze` replaces what a track plays and its effects by a recording, keeping its volume, pan
   and sends, and `unfreeze` brings back the same items, effects and sends, so that their objects work
   again. An edit that freezes or unfreezes does nothing else. A track added in the same edit, a track
-  in which nothing would be heard, and a track that is not frozen are refused. *Checked by:
-  `test_freezes_and_unfreezes_tracks`, `test_refuses_to_freeze_what_cannot_be`.*
+  in which nothing would be heard, and a track that is not frozen are refused. When REAPER freezes
+  only some of the tracks, such as when the user cancels it, the edit is taken back, unless another
+  step came after it, which the `Error` then tells. *Checked by: `test_freezes_and_unfreezes_tracks`,
+  `test_refuses_to_freeze_what_cannot_be`, `test_takes_back_only_its_own_step` (the means). A freeze
+  REAPER does in part is untested.*
 
 ### 5.4 Items, notes and controllers
 
@@ -356,8 +359,6 @@ reading the code, and are not reproduced by tests unless said.
   library does not clear the redo history after it.
 - **D-2** When the program ends, or the connection breaks, between the exchanges of an edit that needs
   several (E-2), the step of the undo history stays open, and what the user does next goes into it.
-- **D-4** A failed freeze of several tracks is taken back with `undo()`, which takes back the last
-  step whoever made it, so another program's step may be taken back instead (E-4).
 - **D-9** Only new sends are checked for loops (E-16). Moving tracks into folders, and turning on the
   main send of a track, can still lead sound back to where it came from.
 - **D-11** The port of a REAPER apart is chosen at random and not checked to be free (A-4). When it is

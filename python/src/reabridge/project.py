@@ -402,6 +402,27 @@ class Project:
             await _translate(self._let_effects_take_states())
         return name if done else None
 
+    async def _undo_step(self, name: str) -> bool:
+        """Undoes the last step of the undo history only when it has this name, and tells whether it did."""
+
+        async def undo() -> bool:
+            batch, project = await self._batch()
+            (await batch.expect(name)).Undo_CanUndo2(project)
+            batch.attempt.Undo_DoUndo2(project)
+            try:
+                await batch.run()
+            except capnp.KjException as e:
+                if is_outdated(e):
+                    return False
+                raise
+            return True
+
+        if not await _translate(undo()):
+            return False
+        await self._show()
+        await _translate(self._let_effects_take_states())
+        return True
+
     async def _let_effects_take_states(self) -> None:
         """Effects that take a state only when they process sound take what they were given."""
         async with self._processing_sound() as opened:

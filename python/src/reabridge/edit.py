@@ -936,8 +936,12 @@ class _Recorder:
         ) if tracks else []
         failed = [track for track, count in zip(tracks, counts) if count != self._freeze_counts[track]]
         if failed:
-            if len(failed) < len(tracks):  # otherwise the edit is no step of the history
-                await self._project.undo()
+            # When none was done, the edit is no step of the history.
+            if len(failed) < len(tracks) and not await self._project._undo_step(self._name):
+                raise Error(
+                    f"REAPER did not freeze or unfreeze {failed[0]!r}, and the edit could not be taken back, "
+                    "as another step came after it"
+                )
             raise Error(f"REAPER did not freeze or unfreeze {failed[0]!r}")
 
     # Sends

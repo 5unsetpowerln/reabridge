@@ -1603,6 +1603,22 @@ def test_freezes_and_unfreezes_tracks():
     run(test)
 
 
+def test_takes_back_only_its_own_step():
+    """What a freeze that REAPER did in part relies on, which a test cannot make REAPER do."""
+
+    async def test(project):
+        async with project.edit("mine") as edit:
+            edit.add_track("mine")
+        async with project.edit("another") as edit:
+            edit.add_track("another")
+        assert not await project._undo_step("mine")
+        assert await names(project) == ["mine", "another"]
+        assert await project._undo_step("another")
+        assert await names(project) == ["mine"]
+
+    run(test)
+
+
 def test_refuses_to_freeze_what_cannot_be():
     async def test(project):
         track, item = await add_melody(project)
