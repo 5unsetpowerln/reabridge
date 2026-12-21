@@ -47,6 +47,11 @@ def check_path(path: str | os.PathLike[str], extension: str | None = None) -> st
     return path
 
 
+def same_file(path: str) -> str:
+    """What two paths of the same file have in common: on Windows, letter case does not count."""
+    return _flavor(path).normcase(path)
+
+
 def split_path(path: str) -> tuple[str, str]:
     return _flavor(path).split(path)
 

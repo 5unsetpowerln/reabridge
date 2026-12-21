@@ -1355,6 +1355,13 @@ def test_renders_to_a_wav_file(tmp_path, at_reaper):
             await project.render("relative.wav")
         with pytest.raises(ValueError, match="same"):
             await project.render(at_reaper(tmp_path / "a.wav"), at_reaper(tmp_path / "a.wav"))
+        cases = [at_reaper(tmp_path / "case.wav"), at_reaper(tmp_path / "CASE.wav")]
+        if cases[0].startswith("/"):  # two files
+            await project.render(*cases)
+            assert (tmp_path / "case.wav").exists() and (tmp_path / "CASE.wav").exists()
+        else:
+            with pytest.raises(ValueError, match="same"):
+                await project.render(*cases)
 
         others = [tmp_path / "it's at 50% & more.wav", tmp_path / "third.wav"]
         await asyncio.gather(*(project.render(at_reaper(other)) for other in others))  # each from its own copy

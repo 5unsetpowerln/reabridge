@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from . import apart, raw
-from .files import check_path, delete_file, make_directory_of, open_file, split_path
+from .files import check_path, delete_file, make_directory_of, open_file, same_file, split_path
 from .project import Project, Track
 from .values import Error, check_number
 
@@ -66,7 +66,7 @@ async def render(
 ) -> None:
     files = [check_path(output.path if isinstance(output, Solo) else output, ".wav") for output in outputs]
     solos = [output.tracks if isinstance(output, Solo) else () for output in outputs]
-    if len({file.lower() for file in files}) < len(files):
+    if len({same_file(file) for file in files}) < len(files):
         raise ValueError("two of the files are the same")
     if any("$" in split_path(file)[1] for file in files):
         raise ValueError("REAPER would replace what follows a $ in the file name")

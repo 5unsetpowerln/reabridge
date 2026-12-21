@@ -252,7 +252,8 @@ and are run against both REAPER for Linux and REAPER for Windows.
   `test_renders_tracks_alone_and_a_part_of_the_project`, `test_renders_to_a_wav_file`,
   `test_a_file_begins_without_the_sound_of_the_one_before`.*
 - **R-6** Before anything is rendered, these raise: an empty project, a `start` at or after the end of
-  the project, an `end` not after `start`, two outputs to the same file, a `$` in a file name, a path
+  the project, an `end` not after `start`, two outputs to the same file (on Windows, also when their
+  names differ only in letter case), a `$` in a file name, a path
   that is not absolute or does not end in `.wav`, a `Solo` without tracks or with something else than a
   track, and a track that no longer exists. *Checked by: `test_renders_to_a_wav_file`,
   `test_renders_tracks_alone_and_a_part_of_the_project`. The `$` is untested.*
@@ -359,7 +360,5 @@ reading the code, and are not reproduced by tests unless said.
   step whoever made it, so another program's step may be taken back instead (E-4).
 - **D-9** Only new sends are checked for loops (E-16). Moving tracks into folders, and turning on the
   main send of a track, can still lead sound back to where it came from.
-- **D-10** `render()` refuses two outputs whose names differ only in letter case also on Linux, where
-  they are two files (R-6).
 - **D-11** The port of a REAPER apart is chosen at random and not checked to be free (A-4). When it is
   taken, the call fails.
