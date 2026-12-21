@@ -91,7 +91,8 @@ class _AnyTrack(_Object):
         inverted, channels, main_send, freezes = rest
         shown = "default"
         if int(color) & CUSTOM_COLOR:
-            shown = "#%02x%02x%02x" % tuple(await self._project._raw.ColorFromNative(int(color) & (CUSTOM_COLOR - 1)))
+            native = self._project._raw.ColorFromNative(int(color) & (CUSTOM_COLOR - 1))
+            shown = "#%02x%02x%02x" % tuple(await _translate(native))
         return TrackState(
             name, to_db(volume), pan, bool(muted), bool(soloed), shown, bool(inverted), int(channels), bool(main_send), bool(freezes)
         )
@@ -144,10 +145,8 @@ class Track(_AnyTrack):
             lambda r, _, i: r.GetTrackMediaItem(track, i),
             lambda r, item: r.GetSetMediaItemInfo_String(item, "GUID", "", False),
         )
-        return [
-            (await _item_type(self._project._raw, handle))(self._project, handle, guid)
-            for handle, (_, guid) in found
-        ]
+        kinds = [await _translate(_item_type(self._project._raw, handle)) for handle, _ in found]
+        return [kind(self._project, handle, guid) for kind, (handle, (_, guid)) in zip(kinds, found)]
 
 
 class Item(_Object):
@@ -393,11 +392,14 @@ class Project:
         name, done = await self._read(record)
         if done:
             await self._show()
-            # Effects that take a state only when they process sound take what they were given.
-            async with self._processing_sound() as opened:
-                if opened:
-                    await asyncio.sleep(SOUND)
+            await _translate(self._let_effects_take_states())
         return name if done else None
+
+    async def _let_effects_take_states(self) -> None:
+        """Effects that take a state only when they process sound take what they were given."""
+        async with self._processing_sound() as opened:
+            if opened:
+                await asyncio.sleep(SOUND)
 
     @contextlib.asynccontextmanager
     async def _processing_sound(self) -> AsyncIterator[bool]:

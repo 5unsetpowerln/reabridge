@@ -8,6 +8,7 @@ import struct
 import wave
 from dataclasses import replace
 
+import capnp
 import pytest
 
 import reabridge
@@ -830,6 +831,28 @@ def test_edits_at_the_same_time_do_not_mix():
         for left in (3, 2, 1, 0):
             assert (await project.undo()).startswith("track ")
             assert len(await project.tracks()) == left
+
+    run(test)
+
+
+def test_reads_raise_no_error_but_their_own(monkeypatch):
+    async def broken(*_):
+        raise capnp.KjException("disconnected: the test closed it")
+
+    async def test(project):
+        async with project.edit("add") as edit:
+            track = edit.add_track("colored")
+            edit.set_track(track, color="#ff8000")
+            edit.add_midi_item(track, start=0, length=1)
+        r = project._raw
+        for name in ("ColorFromNative", "CountTakes", "Audio_IsRunning"):
+            monkeypatch.setattr(r, name, broken)
+        with pytest.raises(Error, match="connection to REAPER is closed"):
+            await track.read()
+        with pytest.raises(Error, match="connection to REAPER is closed"):
+            await track.items()
+        with pytest.raises(Error, match="connection to REAPER is closed"):
+            await project.undo()
 
     run(test)
 

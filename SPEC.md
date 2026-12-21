@@ -37,7 +37,7 @@ and are run against both REAPER for Linux and REAPER for Windows.
   `ValueError`, and what REAPER cannot do, or a lost connection, raises `reabridge.Error`. Arguments
   are checked before anything is sent to REAPER, except where they can only be judged against what the
   project holds. *Checked by: `test_values_reaper_cannot_hold_cannot_be_made`,
-  `test_rejects_bad_changes_at_once`. Not kept everywhere: see D-6.*
+  `test_rejects_bad_changes_at_once`, `test_reads_raise_no_error_but_their_own`. Not kept everywhere: see D-6.*
 
 ## 2. Connecting and projects
 
@@ -357,8 +357,6 @@ reading the code, and are not reproduced by tests unless said.
   several (E-2), the step of the undo history stays open, and what the user does next goes into it.
 - **D-4** A failed freeze of several tracks is taken back with `undo()`, which takes back the last
   step whoever made it, so another program's step may be taken back instead (E-4).
-- **D-5** Some reads let an exception of Cap'n Proto through instead of `Error`: the kinds of items in
-  `Track.items()`, the color in `Track.read()`, and opening the audio device in `undo()` and `redo()`.
 - **D-7** `Effect.parameters()` reads how many there are and their values at two moments (O-5).
 - **D-9** Only new sends are checked for loops (E-16). Moving tracks into folders, and turning on the
   main send of a track, can still lead sound back to where it came from.
