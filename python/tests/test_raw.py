@@ -241,6 +241,42 @@ def test_nothing_comes_between_the_calls_of_a_batch():
     run(test)
 
 
+def test_a_guarded_batch_runs_when_let_go_of():
+    async def test(reaper):
+        section, key = "reabridge-test", "guarded"
+
+        async def guard(other, text, expected="yes"):
+            batch = await other.batch()
+            (await batch.expect(expected)).GetExtState(section, "needed")
+            answer = batch.attempt.SetExtState(section, key, text, False)
+            guarded = await batch.guard()
+            with pytest.raises(capnp.KjException, match="guard"):
+                await answer
+            return guarded
+
+        async def ran():
+            await asyncio.sleep(0.3)
+            return await reaper.GetExtState(section, key)
+
+        await reaper.SetExtState(section, "needed", "yes", False)
+        await reaper.SetExtState(section, key, "", False)
+        guarded = await guard(reaper, "released")
+        assert await ran() == ""
+        guarded.release()
+        assert await ran() == "released"
+
+        async with raw.connect(HOST, PORT) as other:
+            kept = await guard(other, "connection ended")
+            assert await ran() == "released"
+        assert await ran() == "connection ended"
+        del kept
+
+        (await guard(reaper, "not needed", expected="no")).release()
+        assert await ran() == "connection ended"
+
+    run(test)
+
+
 def test_a_deferred_batch_waits_until_what_it_expects_holds():
     async def test(reaper):
         section, count = "reabridge-test", "deferred"

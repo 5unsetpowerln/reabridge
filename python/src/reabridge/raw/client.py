@@ -208,6 +208,25 @@ class Batch:
         """
         await self._client.defer()
 
+    async def guard(self) -> Guard:
+        """Leaves it to the plug-in to run the calls when the guard is released, or the connection ends.
+
+        Then, when a call on check fails, or one on expect() does not answer what it is to, nothing
+        runs. The calls answer with an error, whatever becomes of them.
+        """
+        return Guard((await self._client.guard()).guard)
+
+
+class Guard:
+    """Holds back a batch that runs when this is released, or when its connection ends."""
+
+    def __init__(self, client: Any):
+        self._client: Any = client
+
+    def release(self) -> None:
+        """Runs the batch, unless it has been released already."""
+        self._client = None
+
 
 class Connection(Reaper):
     """A connection to the plug-in, which calls REAPER's functions one by one or in a Batch."""

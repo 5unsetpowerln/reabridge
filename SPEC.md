@@ -331,6 +331,10 @@ and are run against both REAPER for Linux and REAPER for Windows.
   of one thread can be open at once and closed in any order. *Checked by:
   `test_creates_and_names_a_track`, `test_takes_keyword_arguments_by_schema_name`,
   `test_rejects_a_function_it_does_not_serve`, `test_connections_of_a_thread_overlap_in_any_order`.*
+- **P-13** A guarded batch is run by the plug-in, once, when its client releases the guard or its
+  connection ends, unless a call on `check` fails or one on `expect` does not answer what it is to.
+  Its calls answer the client with an error. It is not run when REAPER quits. *Checked by:
+  `test_a_guarded_batch_runs_when_let_go_of`. That it does not run when REAPER quits is untested.*
 
 ## 8. Versions
 

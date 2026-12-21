@@ -175,6 +175,25 @@ class RecordingCaller final : public Caller {
     Expectation expectation_;
 };
 
+// Runs its batch on the main thread once it is let go of, by its client or by
+// the end of the connection.
+class GuardServer final : public rpc::Guard::Server {
+  public:
+    GuardServer(MainThread &main_thread, std::shared_ptr<Recording> recording)
+        : main_thread_(main_thread), recording_(std::move(recording)) {}
+
+    ~GuardServer() {
+        // Dropped when REAPER quits, as the server goes before the main thread.
+        main_thread_.post([recording = std::move(recording_)] {
+            recording->try_run();
+        });
+    }
+
+  private:
+    MainThread &main_thread_;
+    std::shared_ptr<Recording> recording_;
+};
+
 class BatchServer final : public rpc::Batch::Server {
   public:
     BatchServer(MainThread &main_thread, std::shared_ptr<HandleSets> handles)
@@ -210,6 +229,24 @@ class BatchServer final : public rpc::Batch::Server {
                         return true;
                     })
                     .ignoreResult();
+            });
+    }
+
+    kj::Promise<void> guard(GuardContext context) override {
+        return recording_->close()
+            .then([&main_thread = main_thread_, recording = recording_] {
+                return main_thread.run([recording] {
+                    for (auto *steps :
+                         {&recording->checks, &recording->calls,
+                          &recording->cleanup, &recording->recovery})
+                        skip_all(*steps, "the batch runs when its guard is let go");
+                    return true;
+                });
+            })
+            .then([context, &main_thread = main_thread_,
+                   recording = recording_](bool) mutable {
+                context.getResults().setGuard(
+                    kj::heap<GuardServer>(main_thread, recording));
             });
     }
 

@@ -48,4 +48,16 @@ interface Batch {
   # what the batch is about still exists.
   #
   # What the calls answer then is told to nobody. The client gets an error for each right away.
+
+  guard @4 () -> (guard :Guard);
+  # Has the plug-in run the batch, once, when the client lets go of the guard, or its connection
+  # ends. Then it is like a deferred batch tried once: when a call on check throws, or one on
+  # expect does not answer what it is to, nothing of it runs. Such a call can watch whether the
+  # batch is still needed, such as whether what it is to undo is still open.
+  #
+  # What the calls answer is told to nobody. The client gets an error for each right away.
+}
+
+interface Guard {
+  # Holds a batch back. Letting go of it runs the batch.
 }
