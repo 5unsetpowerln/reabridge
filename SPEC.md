@@ -84,8 +84,10 @@ and are run against both REAPER for Linux and REAPER for Windows.
 - **A-3** It ends, without saving, about 2 seconds after the last connection to it closes, or 90 seconds
   after it started when nobody connected. Its settings and the copies it worked on are then deleted.
   *Checked by: `test_works_in_a_reaper_apart_from_the_one_in_use`, `test_renders_to_a_wav_file`.*
-- **A-4** Its plug-in listens on a port from 20000 to 31999, on the address the first REAPER's plug-in
-  listens on. When it cannot be reached within 90 seconds, the call raises `Error`. **Untested.**
+- **A-4** Its plug-in listens on a port from 20000 to 31999 on which nothing answered, on the address
+  the first REAPER's plug-in listens on. When it cannot be reached within 90 seconds, the call raises
+  `Error`. *Checked by: `test_a_reaper_apart_takes_a_port_nobody_answers_on`. Reaching it in time is
+  untested.*
 - **A-5** On Windows it runs on a desktop of its own, out of sight. When a window of it waits for an
   answer, and it has done next to nothing for a minute, it is ended, and the call raises `Error` with
   what the window says. It is not ended while it waits for its next call. *Checked by:
@@ -361,5 +363,3 @@ reading the code, and are not reproduced by tests unless said.
   several (E-2), the step of the undo history stays open, and what the user does next goes into it.
 - **D-9** Only new sends are checked for loops (E-16). Moving tracks into folders, and turning on the
   main send of a track, can still lead sound back to where it came from.
-- **D-11** The port of a REAPER apart is chosen at random and not checked to be free (A-4). When it is
-  taken, the call fails.

@@ -25,6 +25,8 @@ _NO_WAIT_MINIMIZED = -2  # the timeout of ExecProcess
 _PORTS = range(20000, 32000)  # below those that systems hand out themselves
 _SECONDS_TO_START = 90  # the scripts know it too
 _SECONDS_TO_BE_SEEN = 0.5  # the scripts look for the connection now and then
+_SECONDS_TO_ANSWER = 0.5  # for a port in use; a firewall may let a free one not answer at all
+_PORTS_TO_TRY = 20
 
 
 @contextlib.asynccontextmanager
@@ -34,7 +36,7 @@ async def start(
     """Gives the connection to the other REAPER, and the path save_copy got, whose file is deleted at the end."""
     ini = await r.get_ini_file()
     directory, _ = split_path(ini)
-    port = random.choice(_PORTS)
+    port = await _free_port(r, directory)
     own = join_path(directory, f"reabridge-{port}.ini")
     copy = join_path(directory, "reabridge", f"copy-{port}.rpp")
     problem = join_path(directory, "reabridge", f"problem-{port}.txt")
@@ -54,6 +56,21 @@ async def start(
         if text := await _take_text(r, problem):
             raise Error(f"the REAPER started apart did not go on: {text}") from e
         raise
+
+
+async def _free_port(r: raw.Connection, directory: str) -> int:
+    """A port that no other REAPER apart of the same settings has, and on which nothing answers."""
+    for _ in range(_PORTS_TO_TRY):
+        port = random.choice(_PORTS)
+        if await r.file_exists(join_path(directory, f"reabridge-{port}.ini")):
+            continue
+        try:
+            async with asyncio.timeout(_SECONDS_TO_ANSWER):
+                _, writer = await asyncio.open_connection(r.host, port)
+        except (OSError, TimeoutError):
+            return port
+        writer.close()
+    raise Error(f"no port from {_PORTS.start} to {_PORTS.stop - 1} was free at {r.host}")
 
 
 async def _reach(stack: contextlib.AsyncExitStack, host: str, port: int, own: str) -> raw.Connection:

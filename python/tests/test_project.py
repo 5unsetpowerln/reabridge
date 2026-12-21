@@ -1309,6 +1309,16 @@ def test_works_in_a_reaper_apart_from_the_one_in_use(tmp_path, at_reaper):
     run(test)
 
 
+def test_a_reaper_apart_takes_a_port_nobody_answers_on(monkeypatch):
+    async def test(project):
+        picks = iter([PORT, 23456])  # the first is taken by the REAPER under test
+        monkeypatch.setattr(reabridge.apart.random, "choice", lambda _: next(picks))
+        async with reabridge.connect(apart=True, host=HOST, port=PORT) as other:
+            assert (await other._raw.get_ini_file()).endswith("reabridge-23456.ini")
+
+    run(test)
+
+
 def test_ends_a_hidden_reaper_only_when_it_waits_for_an_answer():
     async def test(project):
         if (await project._raw.GetResourcePath()).startswith("/"):
