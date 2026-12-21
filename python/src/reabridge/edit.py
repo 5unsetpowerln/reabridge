@@ -55,6 +55,8 @@ SETTLED = 0.3  # seconds after which a state that did not change again is comple
 FREEZE_TO_STEREO = 41223
 FREEZE_TO_MULTICHANNEL = 40877
 UNFREEZE = 41644
+DUPLICATE_TRACKS = 40062  # of those selected, each right below it and what is in it
+DUPLICATE_ITEMS = 41295  # of those selected, right after them, selecting the copies instead
 
 
 class Edit:
@@ -66,8 +68,8 @@ class Edit:
     TypeError when a value turns out not to fit what the project holds.
 
     An object an edit adds can be given to the other methods of the edit right away, except to
-    freeze(), remove(), set_audio() and the place of set_item(), and can be read once the edit is
-    done.
+    freeze(), duplicate(), remove(), set_audio() and the place and fades of set_item(), and can be
+    read once the edit is done.
     """
 
     def __init__(self, project: Project, name: str):
@@ -81,6 +83,7 @@ class Edit:
         self._removed: list[Track | Item | Effect] = []
         self._parameters_set: list[Effect] = []
         self._placements: list[tuple[Effect, Effect | None]] = []  # where effects go, last in the batch
+        self._duplicates: list[tuple[Track | Item, Track | Item, float | None]] = []  # what, its copy, where
         self._states_set: list[Effect] = []
         self._freezes: list[Track] = []
         self._unfreezes: list[Track] = []
@@ -96,9 +99,12 @@ class Edit:
         self._state = "done"
         if exception_type is not None:
             return
-        if (self._freezes or self._unfreezes) and (self._changes or self._removals or self._placements):
+        others = self._changes or self._removals or self._placements
+        if (self._freezes or self._unfreezes) and (others or self._duplicates):
             raise ValueError("freeze and unfreeze tracks in an edit that changes nothing else")
-        if self._changes or self._removals or self._placements or self._freezes or self._unfreezes:
+        if self._duplicates and others:
+            raise ValueError("duplicate tracks and items in an edit that changes nothing else")
+        if others or self._freezes or self._unfreezes or self._duplicates:
             # Stopping halfway would leave the undo history of REAPER open, so a canceled edit is completed first.
             commit = asyncio.ensure_future(self._commit())
             try:
@@ -258,6 +264,25 @@ class Edit:
         """
         self._check_freeze(track)
         self._unfreezes.append(track)
+
+    def duplicate(self, what: Track | Item, *, start: float | None = None) -> Track | Item:
+        """Copies a track right below it, with the tracks in it if it is a folder, or an item to start.
+
+        An item goes right after itself without start. A copy has the items, effects, automation and
+        freeze of the original, and is not linked to it. REAPER does this only in the project in
+        front, and an edit that duplicates can change nothing else.
+        """
+        self._check(what, (Track, Item))
+        if what._guid is None:
+            raise ValueError("duplicate in an edit after the one that adds it")
+        if isinstance(what, Track) and start is not None:
+            raise ValueError("a track is duplicated right below it")
+        if start is not None:
+            check_number("start", start, 0.0)
+        copy = type(what)(self._project)
+        self._add(copy)
+        self._duplicates.append((what, copy, start))
+        return copy
 
     def _check_freeze(self, track: Track) -> None:
         self._check(track, Track)
@@ -710,6 +735,7 @@ class Edit:
             if opens:  # the first batch, which has the changes
                 await recorder.write_placements(self._placements)
             recorder.write_folders()
+            await recorder.write_duplicates(self._duplicates)
             await recorder.write_freezes(self._freezes, self._unfreezes)
             recorder.write_selection()
             await recorder.run()
@@ -936,13 +962,13 @@ class _Recorder:
         tab = await files.find_tab(self._project._raw, path) if path else (0, "")
         _, in_front = await self._project._raw.EnumProjects(-1)
         if tab is None or in_front != tab[1]:
-            raise Error(f"REAPER {purpose} tracks only in the project in front: have the user bring this one to the front")
+            raise Error(f"REAPER {purpose} only in the project in front: have the user bring this one to the front")
         (await self._batch.expect(in_front)).EnumProjects(-1)
         first = self._selected_before[0][0] if self._selected_before else None
         if first:  # projects without a file have the same name
             (await self._batch.expect(first._guid)).GetTrackGUID(self.check.GetTrack(None, 0))
         elif await self._project._raw.CountTracks(None):
-            raise Error(f"REAPER {purpose} tracks only in the project in front, which is another one")
+            raise Error(f"REAPER {purpose} only in the project in front, which is another one")
 
     async def remove_track(self, track: Track) -> None:
         (await self._tracks()).remove(track)
@@ -981,10 +1007,59 @@ class _Recorder:
                 await self._check_heard(track)
             elif not count:
                 raise Error(f"{track!r} is not frozen")
-            await self._select([track], layout.tracks, "freezes and unfreezes")
+            await self._select([track], layout.tracks, "freezes and unfreezes tracks")
             action = UNFREEZE if step == -1 else FREEZE_TO_STEREO if channels <= 2 else FREEZE_TO_MULTICHANNEL
             self.attempt.Main_OnCommandEx(action, 0, self._project_handle)
             self._freeze_counts[track] = count + step
+
+    async def write_duplicates(self, duplicates: list[tuple[Track | Item, Track | Item, float | None]]) -> None:
+        """Copies tracks from the last up, so that the others stay where they are, and then items."""
+        if not duplicates:
+            return
+        layout = await self._tracks()
+        tracks = sorted(
+            ((what, copy) for what, copy, _ in duplicates if isinstance(what, Track)),
+            key=lambda pair: layout.index(pair[0]),
+            reverse=True,
+        )
+        for what, _ in tracks:
+            index = layout.index(what)
+            if any(index < layout.index(other) < layout.end(index) for other, _ in tracks):
+                raise ValueError(f"duplicate {what!r} or the tracks in it, not both, in one edit")
+        project = self._project_handle
+        for what, copy in tracks:
+            index = layout.index(what)
+            end = layout.end(index)
+            await self._select([what], layout.tracks, "duplicates tracks")
+            self.attempt.Main_OnCommandEx(DUPLICATE_TRACKS, 0, project)
+            handle = self.require.GetTrack(project, end)
+            self.created(copy, handle, self.attempt.GetTrackGUID(handle))
+            for i in range(end, 2 * end - index):  # REAPER selects the copies
+                self.attempt.SetMediaTrackInfo_Value(self.attempt.GetTrack(project, i), "I_SELECTED", 0.0)
+        items = [(what, copy, start) for what, copy, start in duplicates if isinstance(what, Item)]
+        if items:
+            await self._check_in_front("duplicates items")
+            selected = await self._project._read_list(
+                lambda r, project: r.CountSelectedMediaItems(project),
+                lambda r, project, i: r.GetSelectedMediaItem(project, i),
+                lambda r, item: r.GetMediaItemInfo_Value(item, "B_UISEL"),
+            )
+            self.attempt.SelectAllMediaItems(project, False)
+            for what, copy, start in items:
+                self.require.SetMediaItemInfo_Value(self.handle(what), "B_UISEL", 1.0)
+                self.attempt.Main_OnCommandEx(DUPLICATE_ITEMS, 0, project)
+                made = self.require.GetSelectedMediaItem(project, 0)
+                self.created(copy, made, self.attempt.GetSetMediaItemInfo_String(made, "GUID", "", False))
+                if start is not None:
+                    length = (await what.read()).length
+                    begin, end_time = await self._project._read(
+                        lambda r, project: [r.TimeMap2_QNToTime(project, start), r.TimeMap2_QNToTime(project, start + length)]
+                    )
+                    self.require.SetMediaItemInfo_Value(made, "D_POSITION", begin)
+                    self.require.SetMediaItemInfo_Value(made, "D_LENGTH", end_time - begin)
+                self.attempt.SelectAllMediaItems(project, False)
+            for handle, _ in selected:
+                self.attempt.SetMediaItemInfo_Value(handle, "B_UISEL", 1.0)
 
     async def _check_heard(self, track: Track) -> None:
         """Makes sure that anything is heard on a track, as REAPER otherwise shows an error and waits."""

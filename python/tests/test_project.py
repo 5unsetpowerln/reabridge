@@ -1994,6 +1994,50 @@ def test_automates_tracks_and_effects():
     run(test)
 
 
+def test_duplicates_tracks_and_items():
+    async def test(project):
+        async with project.edit("add") as edit:
+            edit.set_tempo(Tempo(120))
+            folder = edit.add_track("folder")
+            synth = edit.add_track("synth", into=folder)
+            edit.add_effect(synth, "ReaSynth")
+            item = edit.add_midi_item(synth, start=0, length=4, notes=MELODY)
+            after = edit.add_track("after")
+        r = project._raw
+        await r.SetMediaTrackInfo_Value(after._existing(), "I_SELECTED", 1.0)  # by the user, which stays
+        await r.SetMediaItemInfo_Value(item._existing(), "B_UISEL", 1.0)
+        async with project.edit("duplicate") as edit:
+            copy = edit.duplicate(synth)
+            moved = edit.duplicate(item, start=8)
+            next_to = edit.duplicate(item)
+        assert await names(project) == ["folder", "synth", "synth", "after"]
+        assert copy != synth and await copy.folder() == folder
+        assert [await e.parameters() for e in await copy.effects()] == [await e.parameters() for e in await synth.effects()]
+        (copied,) = await copy.items()
+        assert await copied.notes() == MELODY and copied != item
+        assert [((await i.read()).start, await i.notes()) for i in (moved, next_to)] == [(8, MELODY), (4, MELODY)]
+        assert [await r.GetMediaTrackInfo_Value(t._existing(), "I_SELECTED") for t in await project.tracks()] == [0, 0, 0, 1]
+        assert [await r.GetMediaItemInfo_Value(i._existing(), "B_UISEL") for i in (item, moved, next_to)] == [1, 0, 0]
+        async with project.edit("change the copy") as edit:
+            edit.change_notes(moved, lambda notes: notes[:1])
+        assert await item.notes() == MELODY  # not linked
+
+        async with project.edit("folder") as edit:
+            edit.duplicate(folder)
+        assert await names(project) == ["folder", "synth", "synth", "folder", "synth", "synth", "after"]
+        await project.undo()
+        await project.undo()
+        assert await project.undo() == "duplicate"
+        assert await names(project) == ["folder", "synth", "after"] and await synth.items() == [item]
+
+        with pytest.raises(ValueError, match="changes nothing else"):
+            async with project.edit("both") as edit:
+                edit.duplicate(synth)
+                edit.add_track("more")
+
+    run(test)
+
+
 def test_places_and_moves_effects():
     async def test(project):
         async with project.edit("add") as edit:

@@ -256,6 +256,16 @@ and are run against both REAPER for Linux and REAPER for Windows.
 - **E-26** `set_tempo` sets the tempo at the start of the project, and items keep their places in
   quarter notes. *Checked by: `test_moves_items_at_any_tempo`.*
 
+### 5.6 Copies
+
+- **E-27** `duplicate` copies a track right below it, with the tracks in it when it is a folder, and in
+  the same folder, or an item to a given place on its track, or right after it. A copy has the
+  items, effects, notes and freeze of the original, is not linked to it, and is a new object. The
+  selection of tracks and items stays. Only the project in front is duplicated in, an edit that
+  duplicates does nothing else, and a track cannot be duplicated together with a folder it is in.
+  *Checked by: `test_duplicates_tracks_and_items`. Copies of frozen tracks and of automation are
+  untested.*
+
 ## 6. Rendering
 
 - **R-1** `render()` renders a copy of the project as it is at the call, in a REAPER apart. The project
