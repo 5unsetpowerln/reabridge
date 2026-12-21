@@ -16,7 +16,7 @@ import capnp
 from . import files, raw
 from .automation import ENVELOPES, Envelope, Point, check_points, read_envelope, scaled, write_envelope
 from .layout import Layout, Place, place_of
-from .project import ATTEMPTS, CUSTOM_COLOR, MAX_STATE, STATE_KEYS, AudioItem, Effect, Item, ItemMidi, MasterTrack, MidiItem, Project, Track, read_midi
+from .project import ATTEMPTS, CUSTOM_COLOR, MAX_STATE, STATE_KEYS, TAKEN_BACK, AudioItem, Effect, Item, ItemMidi, MasterTrack, MidiItem, Project, Track, read_midi
 from .script import effect_lines, read_script, with_script
 from .sends import MAX_CHANNELS, Routing, Send, SendInReaper, read_routing
 from .values import (
@@ -744,7 +744,7 @@ class _Recorder:
         # A block that changed nothing is no step of the history, and undoing would take back what
         # the user did before. The track makes sure that there is a step.
         reaper.InsertTrackInProject(handle, 0, 0)
-        reaper.Undo_EndBlock2(handle, self._name, -1)
+        reaper.Undo_EndBlock2(handle, self._name + TAKEN_BACK, -1)
         reaper.Undo_DoUndo2(handle)
 
     async def take_back(self) -> None:

@@ -44,6 +44,8 @@ ATTEMPTS = 5
 # What REAPER calls the states of effects: those of VST, and those of CLAP ones.
 STATE_KEYS = ("vst_chunk", "clap_chunk")
 SOUND = 0.2  # seconds of sound processing in which effects take their states
+# Added to the name of an edit that failed, whose step REAPER keeps to redo, as nothing can drop it.
+TAKEN_BACK = " (failed and taken back)"
 CUSTOM_COLOR = 0x1000000  # set in the color of a track that has one of its own
 MAX_STATE = 4 * 1024 * 1024 - 1  # characters the plug-in has room for
 
@@ -392,8 +394,19 @@ class Project:
         return await self._step(lambda r, project: [r.Undo_CanUndo2(project), r.Undo_DoUndo2(project)])
 
     async def redo(self) -> str | None:
-        """Redoes the step undone last, and returns its name."""
-        return await self._step(lambda r, project: [r.Undo_CanRedo2(project), r.Undo_DoRedo2(project)])
+        """Redoes the step undone last, and returns its name.
+
+        The step of an edit that failed, which REAPER keeps to redo, is refused with Error.
+        """
+        for _ in range(ATTEMPTS):
+            (name,) = await self._read(lambda r, project: [r.Undo_CanRedo2(project)])
+            if name is None:
+                return None
+            if name.endswith(TAKEN_BACK):
+                raise Error(f"the step to redo is that of {name[: -len(TAKEN_BACK)]!r}, which failed and was taken back")
+            if await self._step_if(name, redo=True):
+                return name
+        raise Error("the undo history kept changing")
 
     async def _step(self, record: Record) -> str | None:
         name, done = await self._read(record)
@@ -404,11 +417,16 @@ class Project:
 
     async def _undo_step(self, name: str) -> bool:
         """Undoes the last step of the undo history only when it has this name, and tells whether it did."""
+        return await self._step_if(name)
+
+    async def _step_if(self, name: str, redo: bool = False) -> bool:
+        """Undoes, or redoes, the step next to the present one only when it has this name, and tells whether it did."""
 
         async def undo() -> bool:
             batch, project = await self._batch()
-            (await batch.expect(name)).Undo_CanUndo2(project)
-            batch.attempt.Undo_DoUndo2(project)
+            expected = await batch.expect(name)
+            (expected.Undo_CanRedo2 if redo else expected.Undo_CanUndo2)(project)
+            (batch.attempt.Undo_DoRedo2 if redo else batch.attempt.Undo_DoUndo2)(project)
             try:
                 await batch.run()
             except capnp.KjException as e:

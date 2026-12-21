@@ -693,6 +693,23 @@ def test_a_failed_edit_keeps_the_steps_before_it():
     run(test)
 
 
+def test_a_failed_edit_cannot_be_redone():
+    async def test(project):
+        async with project.edit("keep") as edit:
+            edit.add_track("kept")
+        with pytest.raises(Error, match="no effect named"):
+            async with project.edit("break") as edit:
+                edit.add_effect(edit.add_track("half"), "No Such Effect")
+        assert await names(project) == ["kept"]
+        with pytest.raises(Error, match="failed and was taken back"):
+            await project.redo()
+        assert await names(project) == ["kept"]
+        assert await project.undo() == "keep" and await names(project) == []
+        assert await project.redo() == "keep" and await names(project) == ["kept"]
+
+    run(test)
+
+
 def test_a_failed_edit_gives_effects_their_state_back():
     async def test(project):
         async with project.edit("add") as edit:

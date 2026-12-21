@@ -64,7 +64,8 @@ and are run against both REAPER for Linux and REAPER for Windows.
   `test_saves_a_project_that_has_no_file`, `test_shows_items_added_behind_another_tab`. Making the
   directories is untested.*
 - **C-8** `undo()` and `redo()` take back or bring back the last step of the project's undo history,
-  whoever made it, return its name, and return `None` when there is none. They work on the project's
+  whoever made it, return its name, and return `None` when there is none. `redo()` refuses the step of
+  a failed edit (E-4). They work on the project's
   own tab, whichever is in front. Effects hold the settings of that step afterwards. *Checked by:
   `test_an_edit_is_one_step_of_the_undo_history`, `test_works_on_the_project_of_a_path_whatever_is_in_front`,
   `test_parameters_taken_late_are_in_the_undo_history`. Returning `None` is untested.*
@@ -140,13 +141,15 @@ and are run against both REAPER for Linux and REAPER for Windows.
   `test_a_failed_edit_leaves_nothing_behind`.*
 - **E-4** When a change fails while the edit is done, all of the edit is taken back: no step is added,
   the steps before it stay, effects have their settings back, and the objects it added do not exist.
+  REAPER keeps what the edit did up to the failure as a step to redo, which nothing can drop; it is
+  named after the edit with " (failed and taken back)", and `redo()` refuses it with `Error`.
   The edit then raises the failure: `Error` when REAPER could not do it, `ValueError` or `TypeError`
   when a value turns out not to fit what the project holds, such as a loop of sends. As REAPER puts some changes into its undo history late, taking the
   edit back may also take back such a change made just before it. *Checked by:
   `test_a_failed_edit_leaves_nothing_behind`, `test_a_failed_edit_keeps_the_steps_before_it`,
   `test_a_failed_edit_gives_effects_their_state_back`,
   `test_an_edit_that_fails_after_setting_a_parameter_closes_its_step`,
-  `test_using_what_was_deleted_fails_the_edit`. Not kept for redo: see D-1.*
+  `test_using_what_was_deleted_fails_the_edit`, `test_a_failed_edit_cannot_be_redone`.*
 - **E-5** An edit whose task is cancelled while it is done is done completely, and the cancellation
   goes on after that. *Checked by: `test_a_canceled_edit_is_completed`.*
 - **E-6** When the program ends before the end of the block, nothing is done. **Untested.** When it
@@ -358,8 +361,5 @@ and are run against both REAPER for Linux and REAPER for Windows.
 Where the code does not keep a promise, or its docstrings say more than it keeps. They were found by
 reading the code, and are not reproduced by tests unless said.
 
-- **D-1** After an edit fails, what it did up to the failure is in the redo history, so a redo right
-  after it brings that part back (E-4). REAPER needs an undo step to take the edit back, and the
-  library does not clear the redo history after it.
 - **D-2** When the program ends, or the connection breaks, between the exchanges of an edit that needs
   several (E-2), the step of the undo history stays open, and what the user does next goes into it.
