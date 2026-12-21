@@ -199,7 +199,7 @@ and are run against both REAPER for Linux and REAPER for Windows.
   still goes to the same track. A new send that would lead sound back to where it came from is refused,
   and so is one that takes channels the track does not have. A track sent to gets the channels it
   needs. A loop made otherwise, by moving a track into a folder or by turning on its main send, is not
-  refused, as REAPER's window does not refuse it either; REAPER then leaves the way back silent.
+  refused: REAPER takes such a change, and leaves the way back silent.
   *Checked by: `test_changes_sends_while_tracks_move`, `test_refuses_sends_that_cannot_work`,
   `test_sends_carry_the_sound`. Loops made otherwise are untested.*
 - **E-17** `freeze` replaces what a track plays and its effects by a recording, keeping its volume, pan
