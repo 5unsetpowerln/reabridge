@@ -125,6 +125,9 @@ and are run against both REAPER for Linux and REAPER for Windows.
 - **O-7** `Effect.state()` gives every setting of a VST, CLAP or JS effect as bytes, and raises `Error`
   for one that gives none. *Checked by: `test_effects_give_and_take_their_state`,
   `test_js_effects_give_and_take_their_state`.*
+- **O-8** `Project.transport()` tells whether the project plays, is paused or records, where it plays
+  (the edit cursor when it is stopped), and where the edit cursor is, in quarter notes. *Checked by:
+  `test_reads_whether_the_project_plays_and_where`. Pausing and recording are untested.*
 
 ## 5. Edits
 

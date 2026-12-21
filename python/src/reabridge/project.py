@@ -29,6 +29,7 @@ from .values import (
     Note,
     Tempo,
     TrackState,
+    Transport,
     error_from,
     is_outdated,
     to_db,
@@ -46,7 +47,8 @@ STATE_KEYS = ("vst_chunk", "clap_chunk")
 SOUND = 0.2  # seconds of sound processing in which effects take their states
 # Added to the name of an edit that failed, whose step REAPER keeps to redo, as nothing can drop it.
 TAKEN_BACK = " (failed and taken back)"
-CUSTOM_COLOR = 0x1000000  # set in the color of a track that has one of its own
+CUSTOM_COLOR = 0x1000000
+_PLAYING, _PAUSED, _RECORDING = 1, 2, 4  # of GetPlayStateEx  # set in the color of a track that has one of its own
 MAX_STATE = 4 * 1024 * 1024 - 1  # characters the plug-in has room for
 
 # Makes calls in a batch, given the project it is for.
@@ -371,6 +373,17 @@ class Project:
             lambda r, track: r.GetTrackGUID(track),
         )
         return [Track(self, handle, guid) for handle, guid in found]
+
+    async def transport(self) -> Transport:
+        """Whether the project plays, is paused or records, where it plays, and the edit cursor."""
+        state, playing_at, cursor = await self._read(
+            lambda r, handle: [r.GetPlayStateEx(handle), r.GetPlayPositionEx(handle), r.GetCursorPositionEx(handle)]
+        )
+        moving = bool(state & (_PLAYING | _PAUSED))
+        position, cursor = await self._read(
+            lambda r, handle: [r.TimeMap2_timeToQN(handle, playing_at if moving else cursor), r.TimeMap2_timeToQN(handle, cursor)]
+        )
+        return Transport(bool(state & _PLAYING), bool(state & _PAUSED), bool(state & _RECORDING), position, cursor)
 
     async def master(self) -> MasterTrack:
         """The master track."""

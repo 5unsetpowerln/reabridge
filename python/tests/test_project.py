@@ -1280,6 +1280,28 @@ def test_places_audio_files(tmp_path, at_reaper):
     asyncio.run(main())
 
 
+def test_reads_whether_the_project_plays_and_where():
+    async def test(_):
+        async with reabridge.connect(apart=True, host=HOST, port=PORT) as project:  # one with an audio device
+            r = project._raw
+            async with project.edit("tempo") as edit:
+                edit.set_tempo(Tempo(120))
+            await r.SetEditCurPos2(None, 2.0, False, False)
+            stopped = await project.transport()
+            await r.OnPlayButtonEx(None)
+            try:
+                await asyncio.sleep(0.5)
+                playing = await project.transport()
+            finally:
+                await r.OnStopButtonEx(None)
+        assert (stopped.playing, stopped.paused, stopped.recording) == (False, False, False)
+        assert stopped.position == stopped.cursor == pytest.approx(4)
+        assert (playing.playing, playing.paused) == (True, False)
+        assert playing.position > 4 and playing.cursor == pytest.approx(4)
+
+    run(test)
+
+
 def test_reads_the_master_track():
     async def test(project):
         master = await project.master()

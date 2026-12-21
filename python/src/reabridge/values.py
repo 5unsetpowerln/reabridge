@@ -170,6 +170,17 @@ class Tempo:
 
 
 @dataclass(frozen=True)
+class Transport:
+    """Whether a project plays, and where, in quarter notes from its start."""
+
+    playing: bool  # also while it records
+    paused: bool
+    recording: bool
+    position: float  # where it plays, or the edit cursor when it is stopped
+    cursor: float  # the edit cursor
+
+
+@dataclass(frozen=True)
 class TrackState:
     name: str
     volume_db: float  # SILENCE (-inf) when the fader is all the way down
