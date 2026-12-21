@@ -328,7 +328,9 @@ class Edit:
             r.created(item, handle, r.attempt.GetSetMediaItemInfo_String(handle, "GUID", "", False))
             take = r.require.GetActiveTake(handle)
             r.play(track, take, source)
-            r.write_take(take, {"D_STARTOFFS": source.start, "D_PLAYRATE": audio.rate, "B_PPITCH": audio.keeps_pitch})
+            r.write_take(
+                take, {"D_STARTOFFS": source.start, "D_PLAYRATE": audio.rate, "B_PPITCH": audio.keeps_pitch, "D_PITCH": audio.pitch}
+            )
             r.require.GetSetMediaItemTakeInfo_String(take, "P_NAME", called, True)
             r.require.SetMediaItemInfo_Value(handle, "D_VOL", to_gain(audio.volume_db))
             if length is None:
@@ -362,6 +364,8 @@ class Edit:
                 values["D_PLAYRATE"] = after.rate
             if after.keeps_pitch != before.keeps_pitch:
                 values["B_PPITCH"] = after.keeps_pitch
+            if after.pitch != before.pitch:
+                values["D_PITCH"] = after.pitch
             if after.volume_db != before.volume_db:
                 own = await self._project._raw.GetMediaItemTakeInfo_Value(await self._project._raw.GetActiveTake(item._existing()), "D_VOL")
                 if not own:

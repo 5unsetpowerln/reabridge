@@ -239,6 +239,9 @@ class ItemState:
     fade_out: Fade = Fade()
 
 
+MAX_PITCH = 48.0  # semitones an audio item is shifted by, up or down
+
+
 @dataclass(frozen=True)
 class Audio:
     """What an item plays of its file, aside from its fades, envelopes and effects.
@@ -252,11 +255,13 @@ class Audio:
     reversed: bool = False  # whether it plays backwards from there
     volume_db: float = 0.0  # what the item and its take add to the file; SILENCE (-inf) when nothing is heard
     keeps_pitch: bool = True  # whatever the rate; else it sounds higher when faster, like a tape
+    pitch: float = 0.0  # semitones it is shifted by, on top of what the rate does
 
     def __post_init__(self) -> None:
         check_text("path", self.path)
         check_number("start_seconds", self.start_seconds, 0.0)
         check_number("rate", self.rate, 0.01, 100.0)
+        check_number("pitch", self.pitch, -MAX_PITCH, MAX_PITCH)
         check_volume(self.volume_db)
         if self.reversed and not self.start_seconds:
             raise ValueError("start_seconds is where playing backwards begins, so it must be after the start of the file")

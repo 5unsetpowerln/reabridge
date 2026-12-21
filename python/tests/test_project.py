@@ -1210,6 +1210,37 @@ def test_reads_what_an_audio_item_plays(tmp_path, at_reaper):
     run(test)
 
 
+def test_shifts_the_pitch_of_audio(tmp_path, at_reaper):
+    def level(path, pitch):  # of a pitch in the first half second
+        values, rate = samples(path)
+        values = values[: rate // 2]
+        turns = [2 * math.pi * 440 * 2 ** ((pitch - 69) / 12) * i / rate for i in range(len(values))]
+        return math.hypot(*(sum(map(math.prod, zip(values, map(f, turns)))) for f in (math.sin, math.cos)))
+
+    async def test(project):
+        async with project.edit("add") as edit:
+            edit.set_tempo(Tempo(120))
+            synth = edit.add_track("synth")
+            edit.add_effect(synth, "ReaSynth")
+            edit.add_midi_item(synth, start=0, length=4, notes=[Note(0, 4, 69)])
+        tone = tmp_path / "tone.wav"
+        await project.render(at_reaper(tone), end=4)
+        async with project.edit("record") as edit:
+            edit.remove(synth)
+            item = edit.add_audio_item(edit.add_track("tone"), Audio(at_reaper(tone), pitch=-2), start=0)
+        assert (await item.audio()).pitch == pytest.approx(-2)
+        lower = tmp_path / "lower.wav"
+        await project.render(at_reaper(lower), end=2)
+        assert level(lower, 67) > 10 * level(lower, 69)
+        async with project.edit("higher") as edit:
+            edit.set_audio(item, replace(await item.audio(), pitch=3))
+        assert (await item.audio()).pitch == pytest.approx(3)
+        with pytest.raises(ValueError, match="pitch"):
+            Audio(at_reaper(tone), pitch=49)
+
+    run(test)
+
+
 def test_places_audio_files(tmp_path, at_reaper):
     steps = (0.1, 0.2, 0.4, 0.8)  # the level of each half second
     name = 'it\'s "loud".wav' if at_reaper(tmp_path).startswith("/") else "it's loud.wav"

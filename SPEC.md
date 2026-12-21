@@ -221,9 +221,10 @@ and are run against both REAPER for Linux and REAPER for Windows.
 - **E-18** A MIDI item holds its notes and controllers within its length; a note that ends after it is
   refused. *Checked by: `test_rejects_bad_changes_at_once`, `test_changes_controllers`.*
 - **E-19** An audio item plays its file as its `Audio` says, and without a length ends where the file
-  does. A file REAPER cannot read, and a start past the end of the file, are refused. `set_audio`
-  keeps the place, length, fades and name of the item. *Checked by: `test_places_audio_files`,
-  `test_reads_what_an_audio_item_plays`.*
+  does. A file REAPER cannot read, and a start past the end of the file, are refused. Its pitch is
+  shifted by up to 48 semitones either way, on top of what its rate does. `set_audio` keeps the
+  place, length, fades and name of the item. *Checked by: `test_places_audio_files`,
+  `test_reads_what_an_audio_item_plays`, `test_shifts_the_pitch_of_audio`.*
 - **E-20** `set_item` moves an item with its notes. It fades an item that exists in and out over
   quarter notes, in one of the shapes `Fade` names, and refuses fades longer than the item. A fade out
   is the fade in of the same shape backwards in time. *Checked by: `test_moves_items_at_any_tempo`,

@@ -229,10 +229,10 @@ class AudioItem(Item):
                     r.GetMediaSourceFileName(source),
                     r.PCM_Source_GetSectionInfo(source),
                     r.GetMediaItemInfo_Value(item, "D_VOL"),
-                    *(r.GetMediaItemTakeInfo_Value(take, key) for key in ("D_VOL", "D_STARTOFFS", "D_PLAYRATE", "B_PPITCH")),
+                    *(r.GetMediaItemTakeInfo_Value(take, key) for key in ("D_VOL", "D_STARTOFFS", "D_PLAYRATE", "B_PPITCH", "D_PITCH")),
                 ]
 
-            path, section, item_volume, take_volume, start, rate, keeps_pitch = await self._project._read(record)
+            path, section, item_volume, take_volume, start, rate, keeps_pitch, pitch = await self._project._read(record)
             # A looped or reversed part of a file is a source of its own, and start is counted in it.
             is_section, section_start, section_length, backwards = section
             if is_section:
@@ -245,6 +245,7 @@ class AudioItem(Item):
                 reversed=is_section and backwards,
                 volume_db=to_db(item_volume * take_volume),
                 keeps_pitch=bool(keeps_pitch),
+                pitch=pitch,
             )
 
         return await _translate(read())
