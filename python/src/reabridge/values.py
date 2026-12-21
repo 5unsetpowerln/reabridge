@@ -12,7 +12,10 @@ SILENCE = -math.inf
 
 
 class Error(Exception):
-    """REAPER could not do what was asked. The project is as it was."""
+    """REAPER could not do what was asked, or the connection to it is lost.
+
+    The project is as it was. Files are not: what a call wrote before it failed stays.
+    """
 
 
 def error_from(exception: capnp.KjException) -> Error:

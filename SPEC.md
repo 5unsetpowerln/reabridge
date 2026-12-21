@@ -111,8 +111,8 @@ and are run against both REAPER for Linux and REAPER for Windows.
   failed, using it outside the edit raises `ValueError`. *Checked by:
   `test_a_failed_edit_leaves_nothing_behind`, `test_sets_up_an_effect_in_the_edit_that_adds_it`.*
 - **O-5** The lists a read gives are of one moment: the tracks of a project, the items, effects and
-  sends of a track, the notes and controllers of an item, and the points of an automation. A list is
-  read again when the project changes while it is read. *Checked by:
+  sends of a track, the parameters of an effect, the notes and controllers of an item, and the points
+  of an automation. A list is read again when the project changes while it is read. *Checked by:
   `test_nothing_comes_between_the_calls_of_a_batch` (the means). Not kept by every read: see D-7.*
 - **O-6** The tracks are given from top to bottom without the master track, effects in the order the
   sound passes them, notes ordered by their start. *Checked by: `test_places_and_removes_tracks`,
@@ -138,7 +138,8 @@ and are run against both REAPER for Linux and REAPER for Windows.
   `test_a_failed_edit_leaves_nothing_behind`.*
 - **E-4** When a change fails while the edit is done, all of the edit is taken back: no step is added,
   the steps before it stay, effects have their settings back, and the objects it added do not exist.
-  The edit then raises the failure. As REAPER puts some changes into its undo history late, taking the
+  The edit then raises the failure: `Error` when REAPER could not do it, `ValueError` or `TypeError`
+  when a value turns out not to fit what the project holds, such as a loop of sends. As REAPER puts some changes into its undo history late, taking the
   edit back may also take back such a change made just before it. *Checked by:
   `test_a_failed_edit_leaves_nothing_behind`, `test_a_failed_edit_keeps_the_steps_before_it`,
   `test_a_failed_edit_gives_effects_their_state_back`,
@@ -245,7 +246,8 @@ and are run against both REAPER for Linux and REAPER for Windows.
   path is rendered with the solos the project has. *Checked by:
   `test_renders_tracks_alone_and_a_part_of_the_project`. What soloed tracks send is untested.*
 - **R-5** `start` and `end` choose the part to render. With `end`, the file ends right there; without,
-  it goes on one second past the end of the project. A note held over `start` is played from there.
+  it goes on one second past the end of the project, which is its last item, marker, region or tempo
+  marker. A note held over `start` is played from there.
   A file begins without the sound of the one rendered before it. *Checked by:
   `test_renders_tracks_alone_and_a_part_of_the_project`, `test_renders_to_a_wav_file`,
   `test_a_file_begins_without_the_sound_of_the_one_before`.*
@@ -255,7 +257,8 @@ and are run against both REAPER for Linux and REAPER for Windows.
   track, and a track that no longer exists. *Checked by: `test_renders_to_a_wav_file`,
   `test_renders_tracks_alone_and_a_part_of_the_project`. The `$` is untested.*
 - **R-7** A file that exists raises `Error` before anything is rendered, unless `overwrite` is given,
-  which replaces the files named and no others. *Checked by: `test_renders_over_a_file_only_when_told_to`,
+  which replaces the files named and no others. When rendering fails, the files rendered before stay,
+  and a file to overwrite may be gone already. *Checked by: `test_renders_over_a_file_only_when_told_to`,
   `test_renders_to_a_wav_file`.*
 - **R-8** When every sample of a file is 0, `render()` raises `Error` naming the files once all are
   rendered, and leaves them. `allow_silence` turns this off. A faint sound is not silence. *Checked by:
@@ -300,15 +303,16 @@ and are run against both REAPER for Linux and REAPER for Windows.
   `expect` run first, and when one fails, nothing else runs. Then calls on `attempt` and `require` run in
   order until one fails, `require` failing also on a return value of `false`, a negative integer or
   null. Calls on `cleanup` run after those in any case, and calls on `recovery` last, only when a call
-  failed. `run()` raises the first failure, and can be called once. *Checked by:
+  on `attempt`, `require` or `cleanup` failed. `run()` raises the first failure, and can be called once. *Checked by:
   `test_a_batch_uses_handles_its_own_calls_return`, `test_a_failed_batch_skips_the_rest_and_recovers`,
   `test_a_batch_that_is_never_run_does_nothing`, `test_nothing_comes_between_the_calls_of_a_batch`,
-  `test_a_batch_fails_when_what_was_read_has_changed`. See D-8 for what `recovery` and `require` do today.*
+  `test_a_batch_fails_when_what_was_read_has_changed`. Recovery after a failed cleanup is untested.*
 - **P-10** A call on `expect(text)` fails the batch unless the first text it answers is `text`, or none
   when `text` is null. *Checked by: `test_a_batch_fails_when_what_was_read_has_changed`.*
 - **P-11** A deferred batch is run by the plug-in, once, as soon as its calls on `expect` answer what
-  they are to, also after its client has gone; it is discarded when a call on `check` fails. Its calls
-  answer the client with an error at once. *Checked by:
+  they are to, also after its client has gone; it is discarded when a call on `check` fails.
+  `defer()` returns after a first try, which may have run it. Its calls answer the client with an
+  error. *Checked by:
   `test_a_deferred_batch_waits_until_what_it_expects_holds`,
   `test_a_deferred_batch_is_discarded_once_a_check_fails`.*
 - **P-12** `reabridge.raw` names REAPER's functions by their C names, takes the parameters in their C
@@ -338,6 +342,8 @@ and are run against both REAPER for Linux and REAPER for Windows.
   removing the wrong track, which `undo()` takes back.
 - **N-7** The render settings the library does not set, such as dither and normalization, which come
   from the project.
+- **N-8** Reads of one object that are not lists, such as `Item.read()` or `AudioItem.audio()`, may
+  combine values from before and after a change that came in between.
 
 ## 10. Known deviations
 
@@ -349,27 +355,14 @@ reading the code, and are not reproduced by tests unless said.
   library does not clear the redo history after it.
 - **D-2** When the program ends, or the connection breaks, between the exchanges of an edit that needs
   several (E-2), the step of the undo history stays open, and what the user does next goes into it.
-- **D-3** Some failures found while an edit is done raise `ValueError` or `TypeError`, not `Error` as
-  the docstring of `Edit` says: a loop of sends, a missing parameter, a state too large.
-- **D-4** `Error` says that the project is as it was, which does not hold everywhere: a failed freeze
-  of several tracks is taken back with `undo()`, which takes back the last step whoever made it; a
-  failed render leaves the files rendered before the failure, and deletes a file to overwrite before
-  it is rendered.
+- **D-4** A failed freeze of several tracks is taken back with `undo()`, which takes back the last
+  step whoever made it, so another program's step may be taken back instead (E-4).
 - **D-5** Some reads let an exception of Cap'n Proto through instead of `Error`: the kinds of items in
   `Track.items()`, the color in `Track.read()`, and opening the audio device in `undo()` and `redo()`.
-- **D-6** A path with both kinds of quotation marks raises `Error`, not `ValueError` (S-5).
-- **D-7** Some reads are not of one moment (O-5): `Item.read()`, `Track.folder()`,
-  `Effect.parameters()`, `AudioItem.audio()`, the state of a JS effect, and the conversion of
-  automation points to quarter notes.
-- **D-8** The plug-in runs `recovery` also when only a call on `cleanup` failed, and `require` judges
-  only return values of 32-bit integers, booleans and pointers (P-9). `defer()` answers after it has
-  tried the batch once, which may have run it.
+- **D-7** `Effect.parameters()` reads how many there are and their values at two moments (O-5).
 - **D-9** Only new sends are checked for loops (E-16). Moving tracks into folders, and turning on the
   main send of a track, can still lead sound back to where it came from.
-- **D-10** `render()` takes the end of the project from REAPER's project length, which counts markers,
-  regions and tempo markers as well as items (R-5). It refuses two outputs whose names differ only in
-  letter case also on Linux (R-6).
+- **D-10** `render()` refuses two outputs whose names differ only in letter case also on Linux, where
+  they are two files (R-6).
 - **D-11** The port of a REAPER apart is chosen at random and not checked to be free (A-4). When it is
   taken, the call fails.
-- **D-12** The docstring of `connect` says that a REAPER apart has no sound device; it has one without
-  sound (A-2).

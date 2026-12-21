@@ -175,8 +175,8 @@ class Batch:
 
     Calls on check run first, and change nothing: when one fails, nothing else runs. Then calls on
     attempt and require run in order until one fails. require also fails when a function returns
-    False, None or a negative number. Calls on cleanup run after those in any case, and calls on
-    recovery last and only if one failed. Their answers arrive once run() has been called, so do
+    False, None or a negative integer. Calls on cleanup run after those in any case, and calls on
+    recovery last and only if a call on attempt, require or cleanup failed. Their answers arrive once run() has been called, so do
     not await them before.
     """
 
@@ -202,7 +202,8 @@ class Batch:
     async def defer(self) -> None:
         """Leaves it to the plug-in to run the calls once what expect() is for holds.
 
-        Returns right away, and the connection may be closed before that. When a call on check
+        Returns after a first try, which may have run them, and the connection may be closed before
+        they run. When a call on check
         fails, the batch is discarded. The calls answer with an error, whatever becomes of them.
         """
         await self._client.defer()

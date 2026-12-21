@@ -28,10 +28,10 @@ interface Batch {
   #
   # attempt and require record the calls that do the work, in the order they arrive. When one
   # throws, the batch fails and the calls after it are skipped. A call on require also fails the
-  # batch when REAPER reports failure through its return value: false, null or a negative number.
+  # batch when REAPER reports failure through its return value: false, null or a negative integer.
   #
   # The calls on cleanup run after those, whether or not one failed. The calls on recovery run
-  # last, and only if one did.
+  # last, and only if a call on attempt, require or cleanup failed.
 
   run @1 () -> ();
   # Runs the batch, once. Throws what made it fail.
@@ -42,9 +42,9 @@ interface Batch {
   # as which effect is at an index.
 
   defer @3 () -> ();
-  # Has the plug-in run the batch, once, as soon as the calls on expect answer what they are to,
-  # and returns without waiting for that. They are tried again and again until then, also after the
-  # client has gone. When a call on check throws, the batch is discarded: such a call can watch that
+  # Has the plug-in run the batch, once, as soon as the calls on expect answer what they are to.
+  # It tries at once, and returns after that try, which may have run the batch. Until they answer
+  # so, they are tried again every 100 ms, also after the client has gone. When a call on check throws, the batch is discarded: such a call can watch that
   # what the batch is about still exists.
   #
   # What the calls answer then is told to nobody. The client gets an error for each right away.

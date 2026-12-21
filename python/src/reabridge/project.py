@@ -435,11 +435,12 @@ class Project:
         the first file is the same whenever it is rendered.
 
         start and end are positions in quarter notes. Without an end, a second is added after the
-        last item for the sound to fade out; with one, the file ends right there. A note held over
+        end of the project, its last item, marker or region, for the sound to fade out; with one, the file ends right there. A note held over
         the start is played from there, and the echoes of what was before it are missing.
 
         When every sample of a file is 0, this raises Error once all are rendered, and leaves the
-        files. Set allow_silence where silence may be right.
+        files. When rendering fails, the files rendered before stay, and a file to overwrite may be
+        gone already. Set allow_silence where silence may be right.
 
         Another REAPER is started to render a copy of the project as it is now, so the one in use
         can be worked with meanwhile, and the project changed. When the other one cannot write
@@ -707,8 +708,8 @@ async def connect(
 
     With apart, another REAPER is started for it, with the same effects, and ends with the connection,
     without saving. The one in use is then safe from effects that crash, and its user from waiting.
-    Without path it gives a new project. The other REAPER has no sound device, MIDI devices or
-    control surfaces. Its plug-in listens on a port between 20000 and 31999, which a firewall must
+    Without path it gives a new project. The other REAPER has an audio device without sound, and
+    no MIDI devices or control surfaces. Its plug-in listens on a port between 20000 and 31999, which a firewall must
     let through when REAPER runs on another machine, as for Project.render(). On Windows the other
     REAPER stays out of sight, and when one of its windows waits for an answer, it ends after a
     minute, and an Error tells what the window says.

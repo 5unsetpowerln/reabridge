@@ -58,11 +58,13 @@ class Edit:
     """Changes to a project that REAPER makes together, as one step of its undo history.
 
     The methods only note what to do. It is done at the end of the async with block, unless the
-    block raises an exception, which discards the edit. When a change fails, those before it are
-    undone and Error is raised.
+    block raises an exception, which discards the edit. When a change fails, all of the edit is
+    taken back, and what made it fail is raised: Error when REAPER could not do it, ValueError or
+    TypeError when a value turns out not to fit what the project holds.
 
-    An object an edit adds can be used in the rest of the edit right away, and can be read once
-    the edit is done.
+    An object an edit adds can be given to the other methods of the edit right away, except to
+    freeze(), remove(), set_audio() and the place of set_item(), and can be read once the edit is
+    done.
     """
 
     def __init__(self, project: Project, name: str):
