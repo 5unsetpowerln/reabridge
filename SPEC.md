@@ -191,8 +191,10 @@ and are run against both REAPER for Linux and REAPER for Windows.
 - **E-16** `change_sends` keeps what a `Send` does not hold, such as its automation, for a send that
   still goes to the same track. A new send that would lead sound back to where it came from is refused,
   and so is one that takes channels the track does not have. A track sent to gets the channels it
-  needs. *Checked by: `test_changes_sends_while_tracks_move`, `test_refuses_sends_that_cannot_work`,
-  `test_sends_carry_the_sound`. Loops made otherwise: see D-9.*
+  needs. A loop made otherwise, by moving a track into a folder or by turning on its main send, is not
+  refused, as REAPER's window does not refuse it either; REAPER then leaves the way back silent.
+  *Checked by: `test_changes_sends_while_tracks_move`, `test_refuses_sends_that_cannot_work`,
+  `test_sends_carry_the_sound`. Loops made otherwise are untested.*
 - **E-17** `freeze` replaces what a track plays and its effects by a recording, keeping its volume, pan
   and sends, and `unfreeze` brings back the same items, effects and sends, so that their objects work
   again. An edit that freezes or unfreezes does nothing else. A track added in the same edit, a track
@@ -361,5 +363,3 @@ reading the code, and are not reproduced by tests unless said.
   library does not clear the redo history after it.
 - **D-2** When the program ends, or the connection breaks, between the exchanges of an edit that needs
   several (E-2), the step of the undo history stays open, and what the user does next goes into it.
-- **D-9** Only new sends are checked for loops (E-16). Moving tracks into folders, and turning on the
-  main send of a track, can still lead sound back to where it came from.
