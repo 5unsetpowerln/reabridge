@@ -153,7 +153,11 @@ and are run against both REAPER for Linux and REAPER for Windows.
 - **E-5** An edit whose task is cancelled while it is done is done completely, and the cancellation
   goes on after that. *Checked by: `test_a_canceled_edit_is_completed`.*
 - **E-6** When the program ends before the end of the block, nothing is done. **Untested.** When it
-  ends, or the connection breaks, while the edit is done: see D-2.
+  ends, or its connection breaks, while an edit that needs several exchanges (E-2) is done, the
+  plug-in ends the step of the undo history and undoes it, as soon as it sees the connection end: the
+  objects the edit added do not exist, the step is named as in E-4, and what is done next makes steps
+  of its own. *Checked by: `test_an_edit_whose_program_ends_while_it_is_done_is_taken_back`. Whether
+  effects have their settings back then is untested.*
 - **E-7** When the project changes elsewhere while an edit is done, the edit is prepared again from
   what is there, up to 5 times, and then raises `Error`. What was changed elsewhere is not lost: the
   functions given to `change_notes`, `change_controllers`, `change_sends`, `change_state` and
@@ -365,5 +369,4 @@ and are run against both REAPER for Linux and REAPER for Windows.
 Where the code does not keep a promise, or its docstrings say more than it keeps. They were found by
 reading the code, and are not reproduced by tests unless said.
 
-- **D-2** When the program ends, or the connection breaks, between the exchanges of an edit that needs
-  several (E-2), the step of the undo history stays open, and what the user does next goes into it.
+None are known.

@@ -6,6 +6,7 @@ import asyncio
 import base64
 import bisect
 import contextlib
+import secrets
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, replace
@@ -596,11 +597,14 @@ class Edit:
 
     async def _commit(self) -> None:
         for attempt in range(ATTEMPTS):
-            first = None
+            first = guard = None
+            mark = f"open-{secrets.token_hex(8)}"
             try:
-                recorder = first = await self._write(self._changes, self._removals, closes=not self._later)
+                if self._later or self._sets_parameters():  # the block stays open between batches
+                    guard = await self._guard(mark)
+                recorder = first = await self._write(self._changes, self._removals, mark, closes=not self._later)
                 if self._later:
-                    recorder = await self._write(self._later, [], opens=False)
+                    recorder = await self._write(self._later, [], mark, opens=False)
             except BaseException as e:
                 if first:
                     await first.take_back()
@@ -611,15 +615,30 @@ class Edit:
                     await self._project._show()
                     raise error_from(e) from None
                 raise
+            finally:
+                if guard:
+                    guard.release()
             await self._project._show()
             await recorder.check_freezes()
             return
         raise Error("the project kept changing while it was being edited")
 
+    def _sets_parameters(self) -> bool:
+        """Whether write_parameters is to begin the block of the undo history, before the batch of the edit."""
+        return any(effect._guid is not None for effect in self._parameters_set)
+
+    async def _guard(self, mark: str) -> raw.Guard:
+        """Has the plug-in take the edit back when this program ends, or loses REAPER, with the block open."""
+        batch, handle = await self._project._batch()
+        (await batch.expect(OPEN)).GetProjExtState(handle, EXTENSION, mark)
+        _take_back(batch.attempt, handle, self._name, mark)
+        return await batch.guard()
+
     async def _write(
         self,
         changes: list[Callable[[_Recorder], Awaitable[None]]],
         removals: list[Callable[[_Recorder], Awaitable[None]]],
+        mark: str,
         opens: bool = True,
         closes: bool = True,
     ) -> _Recorder:
@@ -627,8 +646,8 @@ class Edit:
 
         When this fails, all of the block is undone.
         """
-        recorder = _Recorder(self._project, *await self._project._batch(), self._name)
-        recorder.begin(opens, closes, parameters=any(effect._guid is not None for effect in self._parameters_set))
+        recorder = _Recorder(self._project, *await self._project._batch(), self._name, mark)
+        recorder.begin(opens, closes, parameters=self._sets_parameters())
         try:
             for change in changes:
                 await change(recorder)
@@ -648,6 +667,22 @@ class Edit:
             await recorder.restore_effects()
             raise
         return recorder
+
+
+# Where the project holds the marks of the blocks of the undo history that edits have open. REAPER
+# keeps them out of the undo history.
+EXTENSION = "reabridge"
+OPEN = "1"
+
+
+def _take_back(reaper: raw.Reaper, handle: raw.Call, name: str, mark: str) -> None:
+    """Ends the block of the undo history and undoes it."""
+    # A block that changed nothing is no step of the history, and undoing would take back what
+    # the user did before. The track makes sure that there is a step.
+    reaper.InsertTrackInProject(handle, 0, 0)
+    reaper.Undo_EndBlock2(handle, name + TAKEN_BACK, -1)
+    reaper.Undo_DoUndo2(handle)
+    reaper.SetProjExtState(handle, EXTENSION, mark, "")
 
 
 @dataclass(frozen=True)
@@ -702,9 +737,10 @@ class _Recorder:
     and that what the edit uses still exists.
     """
 
-    def __init__(self, project: Project, batch: raw.Batch, handle: raw.Call, name: str):
+    def __init__(self, project: Project, batch: raw.Batch, handle: raw.Call, name: str, mark: str):
         self._project = project
         self._name = name
+        self._mark = mark  # set while the block is open
         self._project_handle = handle
         self._batch = batch
         self.check = batch.check
@@ -737,15 +773,15 @@ class _Recorder:
         self._block_open = not opens
         self._closes = closes
         if opens and not parameters:
-            self.attempt.Undo_BeginBlock2(self._project_handle)
+            self._begin_block(self.attempt, self._project_handle)
         self._take_back(self._batch.recovery, self._project_handle)
 
+    def _begin_block(self, reaper: raw.Reaper, handle: raw.Call) -> None:
+        reaper.Undo_BeginBlock2(handle)
+        reaper.SetProjExtState(handle, EXTENSION, self._mark, OPEN)
+
     def _take_back(self, reaper: raw.Reaper, handle: raw.Call) -> None:
-        # A block that changed nothing is no step of the history, and undoing would take back what
-        # the user did before. The track makes sure that there is a step.
-        reaper.InsertTrackInProject(handle, 0, 0)
-        reaper.Undo_EndBlock2(handle, self._name + TAKEN_BACK, -1)
-        reaper.Undo_DoUndo2(handle)
+        _take_back(reaper, handle, self._name, self._mark)
 
     async def take_back(self) -> None:
         """For when the block was undone after this had run."""
@@ -758,6 +794,7 @@ class _Recorder:
     async def run(self) -> None:
         if self._closes:
             self.attempt.Undo_EndBlock2(self._project_handle, self._name, -1)
+            self.attempt.SetProjExtState(self._project_handle, EXTENSION, self._mark, "")
         try:
             await self._batch.run()
         except capnp.KjException as e:
@@ -1102,7 +1139,7 @@ class _Recorder:
         async with self._project._processing_sound():
             batch, handle = await self._project._batch()
             if not self._block_open:
-                batch.attempt.Undo_BeginBlock2(handle)
+                self._begin_block(batch.attempt, handle)
                 self._take_back(batch.recovery, handle)
             waits = []
             for new in self._parameters:

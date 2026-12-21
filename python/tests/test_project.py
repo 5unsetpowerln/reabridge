@@ -5,6 +5,7 @@ import itertools
 import math
 import os
 import struct
+import sys
 import wave
 from dataclasses import replace
 
@@ -689,6 +690,47 @@ def test_a_failed_edit_keeps_the_steps_before_it():
         assert await names(project) == ["eq"]
         assert await project.undo() == "add" and await names(project) == []
         assert await project.redo() == "add" and await names(project) == ["eq"]
+
+    run(test)
+
+
+def test_an_edit_whose_program_ends_while_it_is_done_is_taken_back(tmp_path):
+    async def test(project):
+        async with project.edit("before") as edit:
+            effect = edit.add_effect(edit.add_track("eq"), "ReaEQ")
+        name = (await effect.parameters())[1].name
+        program = tmp_path / "ends.py"
+        program.write_text(f"""
+import asyncio, os
+import reabridge
+from reabridge import edit
+
+async def end(*_):  # once the block of the edit is open, before it is closed
+    os._exit(3)
+
+async def main():
+    async with reabridge.connect(host={HOST!r}, port={PORT}) as project:
+        edit._Recorder._settle = end
+        (track,) = await project.tracks()
+        (effect,) = await track.effects()
+        async with project.edit("cut short") as e:
+            e.set_parameter(effect, {name!r}, 0.25)
+            e.add_track("half")
+
+asyncio.run(main())
+""")
+        ended = await asyncio.create_subprocess_exec(sys.executable, str(program))
+        assert await ended.wait() == 3
+        for _ in range(50):
+            if await project._raw.Undo_CanRedo2(None):
+                break
+            await asyncio.sleep(0.1)
+        assert await project._raw.Undo_CanRedo2(None) == "cut short (failed and taken back)"
+        assert await names(project) == ["eq"]
+        async with project.edit("after") as edit:
+            edit.add_track("after")
+        assert await project.undo() == "after"
+        assert await project.undo() == "before"
 
     run(test)
 
