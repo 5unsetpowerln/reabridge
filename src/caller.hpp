@@ -1,10 +1,13 @@
 #pragma once
 
+#include <algorithm>
+#include <cstring>
 #include <exception>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <type_traits>
 
 #include <kj/async.h>
@@ -17,6 +20,31 @@ namespace reabridge {
 // fail, if anything. Only the first run answers the client.
 using Job =
     std::function<kj::Maybe<kj::Exception>(kj::Maybe<const kj::Exception &>)>;
+
+// Room for REAPER to write a text into, which may first hold one for it to
+// read. It is not cleared, so a large one costs little beyond what is written.
+class Buffer {
+  public:
+    explicit Buffer(std::size_t size, std::string_view text = {})
+        : data_(new char[size + 1]), size_(size) {
+        std::size_t kept = std::min(text.size(), size - 1);
+        std::memcpy(data_.get(), text.data(), kept);
+        data_[kept] = '\0';
+        data_[size] = '\0'; // past what REAPER is told it may use
+    }
+
+    char *data() { return data_.get(); }
+    std::size_t size() const { return size_; }
+    const char *c_str() const { return data_.get(); }
+    // The first n bytes, for REAPER functions that write any bytes.
+    std::string first(std::size_t n) const {
+        return std::string(data_.get(), std::min(n, size_));
+    }
+
+  private:
+    std::unique_ptr<char[]> data_;
+    std::size_t size_;
+};
 
 // What the calls on a Reaper capability must answer not to be errors.
 struct Expectation {

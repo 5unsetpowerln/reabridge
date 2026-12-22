@@ -56,6 +56,18 @@ def test_answers_output_parameters_after_the_return_value():
     run(test)
 
 
+def test_answers_large_texts_whole():
+    async def test(reaper):
+        await reaper.InsertTrackAtIndex(0, True)
+        track = await reaper.GetTrack(None, 0)
+        large = "x" * (6 * 1024 * 1024)  # REAPER itself reads such a value back cut to 4 MiB
+        assert (await reaper.GetSetMediaTrackInfo_String(track, "P_EXT:large", large, True))[0]
+        ok, chunk = await reaper.GetTrackStateChunk(track, False)
+        assert ok and len(chunk) > len(large) and chunk.rstrip().endswith(">")
+
+    run(test)
+
+
 def test_passes_a_handle_before_its_answer_arrives():
     async def test(reaper):
         await reaper.InsertTrackAtIndex(0, True)

@@ -72,7 +72,7 @@ ARRAYS = {
 MAX_ARRAY = 4 * 1024 * 1024  # elements
 OPTIONAL_STRUCTS = {"Int32": "OptionalInt32", "UInt32": "OptionalUInt32", "Bool": "OptionalBool", "Float64": "OptionalFloat64"}
 TEXT_BUFFER = 65536
-BIG_TEXT_BUFFER = 4 * 1024 * 1024
+BIG_TEXT_BUFFER = 64 * 1024 * 1024  # as P-6 of SPEC.md promises
 
 DECLARATION = re.compile(
     r"^REAPERAPI_DEF //=+\n// (?P<name>\w+)\n(?P<doc>(?://.*\n)*)\n\s*(?P<ret>[\w\s\*]+?)\s*"
@@ -348,6 +348,11 @@ def v(p):
     return "p_" + p.name
 
 
+def written(p):
+    """The C++ variable REAPER writes an output into: the parameter's own, or a buffer beside an input text."""
+    return v(p) + "Buffer" if p.kind == "inout_text" else v(p)
+
+
 def array_of(f, p):
     """Makes the array REAPER fills, refusing sizes that no call means."""
     known = {q.c_name: q for q in f.params if q.kind == "in"}
@@ -424,7 +429,7 @@ def render_method(f):
         elif p.kind == "inout":
             args.append(f"&{v(p)}")
         elif p.kind == "out_text":
-            body.append(f"      std::string {v(p)}({p.buffer}, '\\0');")
+            body.append(f"      Buffer {v(p)}({p.buffer});")
             args.append(f"{v(p)}.data()")
             if p.sized:
                 args.append(f"static_cast<int>({v(p)}.size())")
@@ -433,7 +438,7 @@ def render_method(f):
             body.append(f"      ::stringToGuid({v(p)}.c_str(), &{v(p)}Value);")
             args.append(f"&{v(p)}Value")
         elif p.kind == "out_data":
-            body.append(f"      std::string {v(p)}({p.buffer}, '\\0');")
+            body.append(f"      Buffer {v(p)}({p.buffer});")
             body.append(f"      int {v(p)}Size = {p.buffer};")
             args.append(f"{v(p)}.data()")
             args.append(f"&{v(p)}Size")
@@ -441,10 +446,10 @@ def render_method(f):
             body += array_of(f, p)
             args.append(f"{v(p)}.data()")
         elif p.kind == "inout_text":
-            body.append(f"      {v(p)}.resize({p.buffer}, '\\0');")
-            args.append(f"{v(p)}.data()")
+            body.append(f"      Buffer {written(p)}({p.buffer}, {v(p)});")
+            args.append(f"{written(p)}.data()")
             if p.sized:
-                args.append(f"static_cast<int>({v(p)}.size())")
+                args.append(f"static_cast<int>({written(p)}.size())")
         elif p.kind == "in_data" and p.nullable:
             args.append(f"{v(p)} ? {v(p)}->data() : nullptr")
             args.append(f"{v(p)} ? static_cast<int>({v(p)}->size()) : 0")
@@ -487,18 +492,18 @@ def render_method(f):
     if f.ret_kind != "void":
         body.append(f'      expected.check_result("{f.name}", result);')
     texts = (["result"] if f.ret_kind == "text" else []) + [
-        v(p) if p.kind == "out_cstr" else f"{v(p)}.c_str()" for p in f.outputs() if p.capnp_type == "Text"]
+        v(p) if p.kind == "out_cstr" else f"{written(p)}.c_str()" for p in f.outputs() if p.capnp_type == "Text"]
     body.append(f'      expected.check_text("{f.name}", {texts[0] if texts else "nullptr"});')
     for p in f.outputs():
         if p.kind == "out_cstr":
             returned.append(f"std::string({v(p)} ? {v(p)} : \"\")")
         elif p.kind == "out_data":
             # The size is left as it was when the function fails.
-            returned.append(f"{v(p)}.substr(0, result && {v(p)}Size > 0 ? {v(p)}Size : 0)")
+            returned.append(f"{v(p)}.first(result && {v(p)}Size > 0 ? {v(p)}Size : 0)")
         elif p.kind == "out_array":
             returned.append(f"kj::mv({v(p)})")
         else:
-            returned.append(f"std::string({v(p)}.c_str())" if p.kind.endswith("text") else v(p))
+            returned.append(f"std::string({written(p)}.c_str())" if p.kind.endswith("text") else v(p))
     body.append(f"      return std::make_tuple({', '.join(returned)});")
 
     run_captures = ", ".join([f"{n} = kj::mv({n})" for n in captures] + [v(p) + "Ref" for p in handles]

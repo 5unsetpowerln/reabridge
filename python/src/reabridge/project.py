@@ -51,7 +51,7 @@ SOUND = 0.2  # seconds of sound processing in which effects take their states
 TAKEN_BACK = " (failed and taken back)"
 CUSTOM_COLOR = 0x1000000
 _PLAYING, _PAUSED, _RECORDING = 1, 2, 4  # of GetPlayStateEx  # set in the color of a track that has one of its own
-MAX_STATE = 4 * 1024 * 1024 - 1  # characters the plug-in has room for
+MAX_STATE = 64 * 1024 * 1024 - 1  # characters the plug-in has room for
 
 # Makes calls in a batch, given the project it is for.
 Record = Callable[[raw.Reaper, raw.Call], list[raw.Call]]
@@ -330,7 +330,7 @@ class Effect:
             return EffectState(name, state.encode()), state
         text = next((text for known, text in texts if known and text), None)
         if text is None:
-            raise Error(f"{name!r} does not give its state")
+            raise Error(f"{name!r} does not give its state, or one too large to read")
         if len(text) >= MAX_STATE:
             raise Error(f"the state of {name!r} is too large to read")
         return EffectState(name, base64.b64decode(text)), text

@@ -785,7 +785,7 @@ def test_an_edit_that_fails_after_setting_a_parameter_closes_its_step():
         with pytest.raises(ValueError, match="too large"):  # found after the parameter is set
             async with project.edit("fails") as edit:
                 edit.set_parameter(first, name, 0.75)
-                edit.set_state(second, EffectState(default.effect, bytes(4 * 1024 * 1024)))
+                edit.set_state(second, EffectState(default.effect, bytes(48 * 1024 * 1024)))
         assert await first.state() == default
         assert await project._raw.Undo_CanUndo2(None) == "add"
         async with project.edit("turn") as edit:

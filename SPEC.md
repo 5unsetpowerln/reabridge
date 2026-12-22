@@ -123,7 +123,8 @@ and are run against both REAPER for Linux and REAPER for Windows.
   sound passes them, notes ordered by their start. *Checked by: `test_places_and_removes_tracks`,
   `test_effects_keep_their_identity`, `test_changes_only_the_notes_that_differ`.*
 - **O-7** `Effect.state()` gives every setting of a VST, CLAP or JS effect as bytes, and raises `Error`
-  for one that gives none. *Checked by: `test_effects_give_and_take_their_state`,
+  for one that gives none. That includes a state larger than 48 MiB, 64 MiB in REAPER's text for it,
+  which REAPER does not give (P-6). *Checked by: `test_effects_give_and_take_their_state`,
   `test_js_effects_give_and_take_their_state`.*
 - **O-8** `Project.transport()` tells whether the project plays, is paused or records, where it plays
   (the edit cursor when it is stopped), and where the edit cursor is, in quarter notes. *Checked by:
@@ -247,8 +248,9 @@ and are run against both REAPER for Linux and REAPER for Windows.
   redo give it back. *Checked by: `test_parameters_taken_late_are_in_the_undo_history`,
   `test_effects_without_a_state_take_parameters`.*
 - **E-24** A state is given only to an effect of the kind it was read from, and is held by the effect
-  when the edit is done. The parameters and the state of one effect are set in separate edits.
-  *Checked by: `test_effects_give_and_take_their_state`, `test_js_effects_give_and_take_their_state`.*
+  when the edit is done. The parameters and the state of one effect are set in separate edits. A state
+  larger than O-7 reads is refused with `ValueError`. *Checked by: `test_effects_give_and_take_their_state`,
+  `test_js_effects_give_and_take_their_state`, `test_an_edit_that_fails_after_setting_a_parameter_closes_its_step`.*
 - **E-25** An automation holds the points given and no others, and without points the fader or
   parameter applies alone again. It is heard as written. *Checked by:
   `test_automates_tracks_and_effects`, `test_automation_has_only_the_points_it_was_given`,
@@ -325,8 +327,12 @@ and are run against both REAPER for Linux and REAPER for Windows.
   its answer arrives. *Checked by: `test_passes_a_handle_before_its_answer_arrives`,
   `test_runs_concurrent_calls_together`.*
 - **P-6** A call answers with the C function's return value, followed by its output parameters. A text
-  or handle that is null is absent (`None` in Python). *Checked by: `test_returns_the_value_of_a_function`,
-  `test_answers_output_parameters_after_the_return_value`, `test_answers_none_for_a_missing_object`.*
+  or handle that is null is absent (`None` in Python). A text REAPER writes is given room for 64 MiB
+  where the SDK names its parameter `NeedBig`, as for chunks and states of effects, and for 64 KiB
+  elsewhere; what does not fit is cut or missing, as REAPER leaves it. Messages of up to 1 GiB are read
+  on both sides. *Checked by: `test_returns_the_value_of_a_function`,
+  `test_answers_output_parameters_after_the_return_value`, `test_answers_none_for_a_missing_object`,
+  `test_answers_large_texts_whole`.*
 - **P-7** Tracks, items, takes, envelopes, markers and regions are handles that find their object by
   its GUID. A handle never reaches another object, follows its own through undo and redo, and fails
   once it no longer exists. Projects, MIDI editors and sections of the action list are found by their

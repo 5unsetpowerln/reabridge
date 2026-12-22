@@ -271,12 +271,15 @@ async def _event_loop() -> AsyncIterator[None]:
             await _loop.context.__aexit__(None, None, None)
 
 
+MAX_MESSAGE_WORDS = 1 << 27  # words of 8 bytes in a message read, 1 GiB, as the plug-in reads
+
+
 @contextlib.asynccontextmanager
 async def connect(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> AsyncIterator[Connection]:
     """Connects to the plug-in, running pycapnp's event loop for as long as the connection is open."""
     async with _event_loop():
         stream = await capnp.AsyncIoStream.create_connection(host, port)
-        client = capnp.TwoPartyClient(stream)
+        client = capnp.TwoPartyClient(stream, traversal_limit_in_words=MAX_MESSAGE_WORDS)
         try:
             yield Connection(client.bootstrap().cast_as(load_schema().Bridge), host)
         finally:

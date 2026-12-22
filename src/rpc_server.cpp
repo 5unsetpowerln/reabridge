@@ -5,6 +5,7 @@
 
 #include <capnp/rpc-twoparty.h>
 #include <kj/async-io.h>
+#include <kj/debug.h>
 #include <kj/exception.h>
 
 #include "batch.hpp"
@@ -56,6 +57,55 @@ class BridgeServer final : public rpc::Bridge::Server {
     rpc::Reaper::Client reaper_;
 };
 
+// The most a message read may hold, in words of 8 bytes: 1 GiB, for batches
+// with several large states of effects. The client reads as much.
+constexpr uint64_t MAX_MESSAGE_WORDS = uint64_t(1) << 27;
+
+// One client, served until it disconnects.
+struct Connection {
+    Connection(kj::Own<kj::AsyncIoStream> connection,
+               capnp::Capability::Client bootstrap)
+        : stream(kj::mv(connection)),
+          network(*stream, capnp::rpc::twoparty::Side::SERVER, [] {
+              capnp::ReaderOptions options;
+              options.traversalLimitInWords = MAX_MESSAGE_WORDS;
+              return options;
+          }()),
+          rpc(capnp::makeRpcServer(network, kj::mv(bootstrap))) {}
+
+    kj::Own<kj::AsyncIoStream> stream;
+    capnp::TwoPartyVatNetwork network;
+    capnp::RpcSystem<capnp::rpc::twoparty::VatId> rpc;
+};
+
+// Serves each client that connects, as capnp::TwoPartyServer does, which
+// cannot be told to read messages as large.
+class Server final : private kj::TaskSet::ErrorHandler {
+  public:
+    explicit Server(capnp::Capability::Client bootstrap)
+        : bootstrap_(kj::mv(bootstrap)) {}
+
+    kj::Promise<void> listen(kj::ConnectionReceiver &listener) {
+        return listener.accept().then(
+            [this, &listener](kj::Own<kj::AsyncIoStream> &&stream) {
+                auto connection = kj::heap<Connection>(kj::mv(stream), bootstrap_);
+                auto disconnected = connection->network.onDisconnect();
+                tasks_.add(disconnected.attach(kj::mv(connection)));
+                return listen(listener);
+            });
+    }
+
+  private:
+    // A client that went away wrongly; the others are served on. (ERROR is a
+    // macro of windows.h.)
+    void taskFailed(kj::Exception &&exception) override {
+        KJ_LOG(WARNING, exception);
+    }
+
+    capnp::Capability::Client bootstrap_;
+    kj::TaskSet tasks_{*this};
+};
+
 } // namespace
 
 struct RpcServer::Thread {
@@ -80,7 +130,7 @@ RpcServer::RpcServer(const std::string &address, MainThread &main_thread)
             auto addr = io.provider->getNetwork().parseAddress(address).wait(
                 io.waitScope);
             auto listener = addr->listen();
-            capnp::TwoPartyServer server(kj::heap<BridgeServer>(main_thread));
+            Server server(kj::heap<BridgeServer>(main_thread));
             auto stopped = kj::newPromiseAndFulfiller<void>();
             thread_->executor = &kj::getCurrentThreadExecutor();
             thread_->stop = kj::mv(stopped.fulfiller);
