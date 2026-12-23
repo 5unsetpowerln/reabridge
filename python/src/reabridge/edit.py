@@ -77,8 +77,10 @@ class Edit:
         self._name = check_text("name", name)
         self._changes: list[Callable[[_Recorder], Awaitable[None]]] = []
         self._removals: list[Callable[[_Recorder], Awaitable[None]]] = []
-        # Those that need an effect or track this edit adds to be there
-        self._later: list[Callable[[_Recorder], Awaitable[None]]] = []
+        # The batches after the first, in the same block of the undo history: the changes of what this
+        # edit adds, which must be there, and states given to an effect again, which must have taken the
+        # one before
+        self._later: list[list[Callable[[_Recorder], Awaitable[None]]]] = []
         self._added: set[int] = set()  # ids of the objects this edit adds
         self._removed: list[Track | Item | Effect] = []
         self._parameters_set: list[Effect] = []
@@ -565,19 +567,22 @@ class Edit:
 
         As with change_notes, change may be called more than once and must depend on its argument
         only. REAPER does not check the data, and neither can this package: an effect may ignore
-        data it does not understand, or crash.
+        data it does not understand, or crash. After another set_state or change_state of the same
+        effect in this edit, change gets the state the effect holds once it has taken that one, which
+        the effect may have changed, such as with what it loaded.
         """
         self._set_state(effect, change, depends=True)
 
     def _set_state(self, effect: Effect, change: StateChange, depends: bool) -> None:
         self._check(effect, Effect)
+        before = self._states_set.count(effect)  # which the effect is to have taken, as it may change them
         self._states_set.append(effect)
         self._check_not_both(effect)
 
         async def apply(r: _Recorder) -> None:
             await r.change_state(effect, change, depends)
 
-        self._changes_of(effect).append(apply)
+        self._batch_of((1 if id(effect) in self._added else 0) + before).append(apply)
 
     def _check_not_both(self, effect: Effect) -> None:
         # A state holds the parameters too, and an effect may have other parameters with another state.
@@ -631,6 +636,8 @@ class Edit:
             raise ValueError("an edit cannot remove what it adds")
         if any(what in placement for placement in self._placements):
             raise ValueError(f"this edit places effects by {what!r}")
+        if any(self._states_set.count(effect) > 1 and what in (effect, effect.track) for effect in self._states_set):
+            raise ValueError(f"this edit gives a state more than once to an effect of {what!r}")
         self._removed.append(what)
 
         async def removal(r: _Recorder) -> None:
@@ -650,7 +657,13 @@ class Edit:
         self._added.add(id(what))
 
     def _changes_of(self, what: Track | MasterTrack | Effect) -> list[Callable[[_Recorder], Awaitable[None]]]:
-        return self._later if id(what) in self._added else self._changes
+        return self._batch_of(1 if id(what) in self._added else 0)
+
+    def _batch_of(self, n: int) -> list[Callable[[_Recorder], Awaitable[None]]]:
+        """The changes made in the nth batch after the first, which REAPER makes once the one before is done."""
+        while len(self._later) < n:
+            self._later.append([])
+        return self._later[n - 1] if n else self._changes
 
     def _check_open(self) -> None:
         if self._state != "open":
@@ -669,18 +682,20 @@ class Edit:
             raise ValueError(f"{what!r} does not exist: the edit that adds it has not been completed")
 
     async def _commit(self) -> None:
+        batches = [self._changes, *self._later]
         for attempt in range(ATTEMPTS):
-            first = guard = None
+            done: list[_Recorder] = []
+            guard = None
             mark = f"open-{secrets.token_hex(8)}"
             try:
                 if self._later or self._sets_parameters():  # the block stays open between batches
                     guard = await self._guard(mark)
-                recorder = first = await self._write(self._changes, self._removals, mark, closes=not self._later)
-                if self._later:
-                    recorder = await self._write(self._later, [], mark, opens=False)
+                for n, changes in enumerate(batches):
+                    last = n == len(batches) - 1
+                    done.append(await self._write(changes, [] if n else self._removals, mark, opens=not n, closes=last))
             except BaseException as e:
-                if first:
-                    await first.take_back()
+                for recorder in reversed(done):
+                    await recorder.take_back()
                 if isinstance(e, _Conflict):
                     await asyncio.sleep(0.01 * attempt)
                     continue
@@ -692,7 +707,7 @@ class Edit:
                 if guard:
                     guard.release()
             await self._project._show()
-            await recorder.check_freezes()
+            await done[-1].check_freezes()
             return
         raise Error("the project kept changing while it was being edited")
 

@@ -168,7 +168,8 @@ and are run against both REAPER for Linux and REAPER for Windows.
   what is there, up to 5 times, and then raises `Error`. What was changed elsewhere is not lost: the
   functions given to `change_notes`, `change_controllers`, `change_sends`, `change_state` and
   `change_automation` are called again with what is there, and so must depend on their argument only.
-  Several such calls on one object in one edit each get what the one before returned. *Checked by:
+  Several such calls on one object in one edit each get what the one before returned, except as E-24
+  tells for states. *Checked by:
   `test_notes_changed_elsewhere_meanwhile_are_not_lost`, `test_a_state_changed_meanwhile_is_read_again`,
   `test_changes_sends_while_tracks_move`. Giving up after 5 attempts is untested.*
 - **E-8** Edits made at the same time are separate steps, each complete. *Checked by:
@@ -249,8 +250,13 @@ and are run against both REAPER for Linux and REAPER for Windows.
   `test_effects_without_a_state_take_parameters`.*
 - **E-24** A state is given only to an effect of the kind it was read from, and is held by the effect
   when the edit is done. The parameters and the state of one effect are set in separate edits. A state
-  larger than O-7 reads is refused with `ValueError`. *Checked by: `test_effects_give_and_take_their_state`,
-  `test_js_effects_give_and_take_their_state`, `test_an_edit_that_fails_after_setting_a_parameter_closes_its_step`.*
+  larger than O-7 reads is refused with `ValueError`. An edit that gives one effect a state more than
+  once has it take each in turn, in the same step of the undo history: a function given to
+  `change_state` after that gets the state the effect holds once it has taken the one before, which
+  the effect may have changed, such as with what it loaded. Such an edit cannot remove the effect or
+  its track. *Checked by: `test_effects_give_and_take_their_state`,
+  `test_js_effects_give_and_take_their_state`, `test_an_edit_that_fails_after_setting_a_parameter_closes_its_step`,
+  `test_a_state_given_again_gets_what_the_effect_made_of_the_one_before`.*
 - **E-25** An automation holds the points given and no others, and without points the fader or
   parameter applies alone again. It is heard as written. *Checked by:
   `test_automates_tracks_and_effects`, `test_automation_has_only_the_points_it_was_given`,

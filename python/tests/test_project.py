@@ -582,6 +582,39 @@ def test_a_state_changed_meanwhile_is_read_again(monkeypatch):
     run(test)
 
 
+def test_a_state_given_again_gets_what_the_effect_made_of_the_one_before(monkeypatch):
+    async def test(project):
+        async with project.edit("add") as edit:
+            effect = edit.add_effect(edit.add_track("eq"), "ReaEQ")
+        before, name = await effect.state(), (await effect.parameters())[1].name
+        async with project.edit("turn") as edit:
+            edit.set_parameter(effect, name, 0.75)
+        given = await effect.state()
+        assert await project.undo() == "turn" and await effect.state() == before
+        track, original, got = effect.track._handle, Effect._read_state, []
+
+        async def read_after_taking(self):
+            answer = await original(self)
+            if answer[0] == given and not got:  # as if the effect changed what it took, such as with what it loaded
+                await project._raw.TrackFX_SetParamNormalized(track, 0, 1, 0.25)
+                answer = await original(self)
+            return answer
+
+        monkeypatch.setattr(Effect, "_read_state", read_after_taking)
+        async with project.edit("give twice") as edit:
+            edit.set_state(effect, given)
+            edit.change_state(effect, lambda state: got.append(state) or given)
+            with pytest.raises(ValueError, match="more than once"):
+                edit.remove(effect.track)
+        monkeypatch.undo()
+        assert len(got) == 1 and got[0] not in (given, before)
+        assert await effect.state() == given
+        assert await project.undo() == "give twice" and await effect.state() == before
+        assert await project.redo() == "give twice" and await effect.state() == given
+
+    run(test)
+
+
 def test_parameters_taken_late_are_in_the_undo_history(monkeypatch):
     async def test(project):
         async with project.edit("add") as edit:
