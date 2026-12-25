@@ -73,6 +73,12 @@ and are run against both REAPER for Linux and REAPER for Windows.
   `test_parameters_taken_late_are_in_the_undo_history`. Returning `None` is untested.*
 - **C-9** When a file cannot be opened or written, REAPER shows an error, and the call waits until
   someone closes it. **Untested.**
+- **C-10** `launch(command)` starts a command line on the machine REAPER runs on, as REAPER's
+  `ExecProcess` does, and returns without waiting for it to end. Whether the program could be started is
+  not told. The program starts on the desktop of the REAPER connected to, so one that a REAPER apart on
+  Windows starts is out of sight with it and can reach its windows. An empty command raises
+  `ValueError`. *Checked by: `test_launches_a_program_on_the_machine_reaper_runs_on`. The desktop of a
+  REAPER apart is untested.*
 
 ## 3. A REAPER apart
 

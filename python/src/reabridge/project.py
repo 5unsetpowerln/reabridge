@@ -32,6 +32,7 @@ from .values import (
     Tempo,
     TrackState,
     Transport,
+    check_text,
     error_from,
     is_outdated,
     to_db,
@@ -449,6 +450,16 @@ class Project:
     async def stop(self) -> None:
         """Stops the project, whether it plays, is paused or records."""
         await self._read(lambda r, handle: [r.OnStopButtonEx(handle)])
+
+    async def launch(self, command: str) -> None:
+        """Starts a command line on the machine REAPER runs on, and returns without waiting for it to end.
+
+        The program starts on the desktop of the REAPER connected to, so one that a REAPER apart on Windows starts is
+        out of sight with it and can reach its windows. Whether the program could be started is not told.
+        """
+        if not check_text("command", command).strip():
+            raise ValueError("a command line cannot be empty")
+        await self._read(lambda r, handle: [r.ExecProcess(command, -2)])  # -2: not waited for, minimized on Windows
 
     async def master(self) -> MasterTrack:
         """The master track."""

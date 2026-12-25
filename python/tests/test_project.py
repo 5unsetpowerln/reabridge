@@ -1386,6 +1386,28 @@ def test_opens_and_closes_the_window_of_an_effect():
     run(test)
 
 
+def test_launches_a_program_on_the_machine_reaper_runs_on(tmp_path, at_reaper):
+    made = tmp_path / "launched"
+
+    async def test(project):
+        if (await project._raw.GetOS()).startswith("Win"):
+            command = f'cmd.exe /c type nul > "{at_reaper(made)}"'
+        else:
+            command = f"touch '{made}'"
+        await project.launch(command)
+        for _ in range(100):
+            if made.exists():
+                break
+            await asyncio.sleep(0.1)
+        assert made.exists()
+        with pytest.raises(TypeError):
+            await project.launch(None)
+        with pytest.raises(ValueError):
+            await project.launch("  ")
+
+    run(test)
+
+
 def test_reads_the_master_track():
     async def test(project):
         master = await project.master()
