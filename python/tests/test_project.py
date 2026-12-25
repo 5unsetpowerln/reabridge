@@ -1352,16 +1352,21 @@ def test_reads_whether_the_project_plays_and_where():
                 edit.set_tempo(Tempo(120))
             await r.SetEditCurPos2(None, 2.0, False, False)
             stopped = await project.transport()
-            await r.OnPlayButtonEx(None)
+            await project.play()
             try:
                 await asyncio.sleep(0.5)
                 playing = await project.transport()
+                await project.play()  # goes on from where it plays
+                going_on = await project.transport()
             finally:
-                await r.OnStopButtonEx(None)
+                await project.stop()
+            ended = await project.transport()
         assert (stopped.playing, stopped.paused, stopped.recording) == (False, False, False)
         assert stopped.position == stopped.cursor == pytest.approx(4)
         assert (playing.playing, playing.paused) == (True, False)
         assert playing.position > 4 and playing.cursor == pytest.approx(4)
+        assert going_on.playing and going_on.position >= playing.position
+        assert (ended.playing, ended.paused) == (False, False)
 
     run(test)
 

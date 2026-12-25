@@ -415,6 +415,22 @@ class Project:
         )
         return Transport(bool(state & _PLAYING), bool(state & _PAUSED), bool(state & _RECORDING), position, cursor)
 
+    async def play(self) -> None:
+        """Starts playing the project from the edit cursor. A project that plays already goes on as it is.
+
+        Raises Error when REAPER does not play then, such as when its audio device does not run.
+        """
+        (state,) = await self._read(lambda r, handle: [r.GetPlayStateEx(handle)])
+        if state & _PLAYING:
+            return
+        _, state = await self._read(lambda r, handle: [r.OnPlayButtonEx(handle), r.GetPlayStateEx(handle)])
+        if not state & _PLAYING:
+            raise Error("REAPER did not start playing the project: its audio device may not run")
+
+    async def stop(self) -> None:
+        """Stops the project, whether it plays, is paused or records."""
+        await self._read(lambda r, handle: [r.OnStopButtonEx(handle)])
+
     async def master(self) -> MasterTrack:
         """The master track."""
 

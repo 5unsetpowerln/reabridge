@@ -129,6 +129,11 @@ and are run against both REAPER for Linux and REAPER for Windows.
 - **O-8** `Project.transport()` tells whether the project plays, is paused or records, where it plays
   (the edit cursor when it is stopped), and where the edit cursor is, in quarter notes. *Checked by:
   `test_reads_whether_the_project_plays_and_where`. Pausing and recording are untested.*
+- **O-9** `Project.play()` starts playing the project from the edit cursor, and leaves a project that
+  plays already as it is. It raises `Error` when REAPER does not play then, such as when its audio
+  device does not run. `Project.stop()` stops the project. *Checked by:
+  `test_reads_whether_the_project_plays_and_where`. The error, and a project whose tab is not in front,
+  are untested.*
 
 ## 5. Edits
 
