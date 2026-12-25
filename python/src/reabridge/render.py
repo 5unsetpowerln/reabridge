@@ -17,7 +17,6 @@ from .files import check_path, delete_file, make_directory_of, open_file, same_f
 from .project import Project, Track
 from .values import Error, check_number
 
-_A_COPY = 0  # the option of Main_SaveProjectEx
 _RENDER_AS_SET_UP = 42230  # and close the window that shows it
 _SECONDS_TO_PREPARE = 2.0  # amplifier simulations that prepare in the background took less than one
 _SECONDS_TO_FADE = 1.0  # let the sound fade out after the last item
@@ -104,7 +103,7 @@ async def render(
         last = length + _SECONDS_TO_FADE
 
     silent = []
-    async with apart.start(r, lambda copy: _save_copy(project, copy)) as (other, copy):
+    async with apart.start(r, project._save_copy) as (other, copy):
         await open_file(other, copy, create=False)
         for key, value in {**_FORMAT, "RENDER_STARTPOS": first, "RENDER_ENDPOS": last}.items():
             await other.GetSetProjectInfo(None, key, value, True)
@@ -126,12 +125,6 @@ async def render(
                 silent.append(file)
     if silent and not allow_silence:
         raise Error(f"nothing but silence was rendered to {', '.join(silent)}")
-
-
-async def _save_copy(project: Project, copy: str) -> None:
-    await project._read(lambda r, handle: [r.Main_SaveProjectEx(handle, copy, _A_COPY)])
-    if not await project._raw.file_exists(copy):
-        raise Error(f"REAPER did not write {copy}")
 
 
 async def _tracks(r: raw.Connection) -> dict[str, tuple[raw.Handle, float]]:

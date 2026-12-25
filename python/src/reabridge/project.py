@@ -451,6 +451,18 @@ class Project:
         """Stops the project, whether it plays, is paused or records."""
         await self._read(lambda r, handle: [r.OnStopButtonEx(handle)])
 
+    @contextlib.asynccontextmanager
+    async def apart(self) -> AsyncIterator[Project]:
+        """A copy of the project as it is now, with what is not saved, in another REAPER started for the block as
+        connect(apart=True) starts one, which ends with the block without saving.
+
+        What is done in the copy does not change the project, which keeps its file, its undo history and whether it
+        is saved.
+        """
+        async with start_apart(self._raw, self._save_copy) as (other, copy):
+            await _translate(files.open_file(other, copy, False))
+            yield Project(other, copy)
+
     async def launch(self, command: str) -> None:
         """Starts a command line on the machine REAPER runs on, and returns without waiting for it to end.
 
@@ -587,6 +599,12 @@ class Project:
         from .render import render
 
         await _translate(render(self, [output, *more], start, end, overwrite, allow_silence))
+
+    async def _save_copy(self, copy: str) -> None:
+        """Saves the project as it is now into the file copy, and leaves it with its own file."""
+        await self._read(lambda r, handle: [r.Main_SaveProjectEx(handle, copy, 0)])  # 0: no track template
+        if not await self._raw.file_exists(copy):
+            raise Error(f"REAPER did not write {copy}")
 
     async def _batch(self) -> tuple[raw.Batch, raw.Call]:
         """A batch, and the project to use in it.

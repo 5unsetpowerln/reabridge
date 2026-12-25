@@ -1496,6 +1496,27 @@ def test_works_in_a_reaper_apart_from_the_one_in_use(tmp_path, at_reaper):
     run(test)
 
 
+def test_opens_a_copy_of_a_project_in_a_reaper_apart():
+    async def test(project):
+        before = await files_of_other_reapers(project)
+        async with project.edit("add a track") as edit:
+            edit.add_track("unsaved")
+
+        async def as_it_is():
+            return await project._read(lambda r, handle: [r.IsProjectDirty(handle), r.Undo_CanUndo2(handle)])
+
+        was = (project.path, await as_it_is())
+        async with project.apart() as copy:
+            assert copy.path != project.path and await names(copy) == ["unsaved"]
+            async with copy.edit("add another") as edit:
+                edit.add_track("in the copy")
+            assert (await names(copy), await names(project)) == (["unsaved", "in the copy"], ["unsaved"])
+        assert (project.path, await as_it_is()) == was
+        await nothing_is_left(project, before)
+
+    run(test)
+
+
 def test_a_reaper_apart_takes_a_port_nobody_answers_on(monkeypatch):
     async def test(project):
         picks = iter([PORT, 23456])  # the first is taken by the REAPER under test

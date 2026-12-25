@@ -82,7 +82,8 @@ and are run against both REAPER for Linux and REAPER for Windows.
 
 ## 3. A REAPER apart
 
-`connect(apart=True)` and `Project.render()` start another REAPER on the machine REAPER runs on.
+`connect(apart=True)`, `Project.apart()` and `Project.render()` start another REAPER on the machine REAPER
+runs on.
 
 - **A-1** It has the effects, settings and license of the REAPER connected to, on a copy of its
   settings. Without a path it gives a new project; with one, the file is opened in it only. Nothing it
@@ -103,6 +104,10 @@ and are run against both REAPER for Linux and REAPER for Windows.
   `test_ends_a_hidden_reaper_only_when_it_waits_for_an_answer`.*
 - **A-6** On Linux, a window that waits for an answer is in sight, and the call waits until someone
   answers it. **Untested.**
+- **A-7** `Project.apart()` gives, for the block, a copy of the project as it is now, with what is not
+  saved, in a REAPER apart. What is done in the copy does not change the project, and the project keeps its
+  file, its undo history and whether it is saved. *Checked by:
+  `test_opens_a_copy_of_a_project_in_a_reaper_apart`.*
 
 ## 4. Objects
 
