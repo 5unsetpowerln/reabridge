@@ -312,6 +312,25 @@ class Effect:
         """How a parameter moves in time, from 0 to 1, as Track.automation() gives it."""
         return (await read_envelope(self, name)).points
 
+    async def show(self) -> None:
+        """Opens the window of the effect, floating, on the desktop of the REAPER that holds it.
+
+        That is in sight for the REAPER in use, and out of sight for a REAPER apart on Windows.
+        """
+        track = self.track._existing()
+        await self._read(lambda r, index: [r.TrackFX_Show(track, index, 3)])
+
+    async def hide(self) -> None:
+        """Closes the floating window of the effect."""
+        track = self.track._existing()
+        await self._read(lambda r, index: [r.TrackFX_Show(track, index, 2)])
+
+    async def shown(self) -> bool:
+        """Whether the window of the effect is open, floating or in the window of its chain."""
+        track = self.track._existing()
+        (opened,) = await self._read(lambda r, index: [r.TrackFX_GetOpen(track, index)])
+        return bool(opened)
+
     async def state(self) -> EffectState:
         """All settings of the effect, which VST, CLAP and JS effects give, though not all of them do."""
         return (await self._read_state())[0]

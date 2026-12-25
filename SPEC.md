@@ -134,6 +134,10 @@ and are run against both REAPER for Linux and REAPER for Windows.
   device does not run. `Project.stop()` stops the project. *Checked by:
   `test_reads_whether_the_project_plays_and_where`. The error, and a project whose tab is not in front,
   are untested.*
+- **O-10** `Effect.show()` opens the window of the effect, floating, and `Effect.hide()` closes it.
+  `Effect.shown()` tells whether its window is open, floating or in the window of its chain. The window
+  is on the desktop of the REAPER that holds the effect: in sight for the REAPER in use, out of sight
+  for a REAPER apart on Windows (A-5). *Checked by: `test_opens_and_closes_the_window_of_an_effect`.*
 
 ## 5. Edits
 

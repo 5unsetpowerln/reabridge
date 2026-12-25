@@ -1371,6 +1371,21 @@ def test_reads_whether_the_project_plays_and_where():
     run(test)
 
 
+def test_opens_and_closes_the_window_of_an_effect():
+    async def test(project):
+        async with project.edit("add a compressor") as edit:
+            track = edit.add_track("compressed")
+            effect = edit.add_effect(track, "ReaComp")
+        before = await effect.shown()
+        await effect.show()
+        opened = await effect.shown()
+        await effect.hide()
+        closed = await effect.shown()
+        assert (before, opened, closed) == (False, True, False)
+
+    run(test)
+
+
 def test_reads_the_master_track():
     async def test(project):
         master = await project.master()
