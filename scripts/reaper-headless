@@ -13,6 +13,7 @@ export DISPLAY=$display
 start() {
   mkdir -p "$home" "$resources/UserPlugins"
   [[ -e $resources/reaper.ini ]] || : >"$resources/reaper.ini"
+  : >"$resources/reabridge-tests-may-clear-projects"  # lets the tests delete what its projects hold
   ln -sf "$root/build/reaper_reabridge.so" "$resources/UserPlugins/reaper_reabridge.so"
 
   if ! xdotool getdisplaygeometry >/dev/null 2>&1; then
