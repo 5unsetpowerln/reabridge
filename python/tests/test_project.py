@@ -1371,6 +1371,31 @@ def test_reads_whether_the_project_plays_and_where():
     run(test)
 
 
+def test_plays_from_a_position_and_tells_where_the_project_ends():
+    async def test(_):
+        async with reabridge.connect(apart=True, host=HOST, port=PORT) as project:  # one with an audio device
+            empty = await project.length()
+            async with project.edit("add an item") as edit:
+                edit.set_tempo(Tempo(120))
+                edit.add_midi_item(edit.add_track("notes"), start=4, length=4, notes=[Note(0, 1, 60)])
+            length = await project.length()
+            await project.play(5)  # in the item: REAPER may stop at the end of the project
+            try:
+                await asyncio.sleep(0.3)
+                playing = await project.transport()
+                await project.play(2)  # plays on from there
+                moved = await project.transport()
+            finally:
+                await project.stop()
+            with pytest.raises(ValueError):
+                await project.play(-1)
+        assert (empty, length) == (0, pytest.approx(8))
+        assert playing.playing and playing.position > 5 and playing.cursor == pytest.approx(5)
+        assert moved.playing and 2 <= moved.position < 3 and moved.cursor == pytest.approx(2)
+
+    run(test)
+
+
 def test_opens_and_closes_the_window_of_an_effect():
     async def test(project):
         async with project.edit("add a compressor") as edit:

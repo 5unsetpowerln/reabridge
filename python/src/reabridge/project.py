@@ -32,6 +32,7 @@ from .values import (
     Tempo,
     TrackState,
     Transport,
+    check_number,
     check_text,
     error_from,
     is_outdated,
@@ -435,11 +436,16 @@ class Project:
         )
         return Transport(bool(state & _PLAYING), bool(state & _PAUSED), bool(state & _RECORDING), position, cursor)
 
-    async def play(self) -> None:
+    async def play(self, start: float | None = None) -> None:
         """Starts playing the project from the edit cursor. A project that plays already goes on as it is.
 
-        Raises Error when REAPER does not play then, such as when its audio device does not run.
+        With start, a position in quarter notes, the edit cursor moves there first, and a project that plays already
+        plays on from there. Raises Error when REAPER does not play then, such as when its audio device does not run.
         """
+        if start is not None:
+            check_number("start", start, 0)
+            (seconds,) = await self._read(lambda r, handle: [r.TimeMap2_QNToTime(handle, start)])
+            await self._read(lambda r, handle: [r.SetEditCurPos2(handle, seconds, False, True)])  # and seek playback
         (state,) = await self._read(lambda r, handle: [r.GetPlayStateEx(handle)])
         if state & _PLAYING:
             return
@@ -450,6 +456,12 @@ class Project:
     async def stop(self) -> None:
         """Stops the project, whether it plays, is paused or records."""
         await self._read(lambda r, handle: [r.OnStopButtonEx(handle)])
+
+    async def length(self) -> float:
+        """Where the project ends, in quarter notes: at the end of its last item, marker or region, or 0."""
+        (seconds,) = await self._read(lambda r, handle: [r.GetProjectLength(handle)])
+        (position,) = await self._read(lambda r, handle: [r.TimeMap2_timeToQN(handle, seconds)])
+        return position
 
     @contextlib.asynccontextmanager
     async def apart(self) -> AsyncIterator[Project]:

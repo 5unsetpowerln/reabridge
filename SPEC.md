@@ -141,14 +141,19 @@ runs on.
   (the edit cursor when it is stopped), and where the edit cursor is, in quarter notes. *Checked by:
   `test_reads_whether_the_project_plays_and_where`. Pausing and recording are untested.*
 - **O-9** `Project.play()` starts playing the project from the edit cursor, and leaves a project that
-  plays already as it is. It raises `Error` when REAPER does not play then, such as when its audio
-  device does not run. `Project.stop()` stops the project. *Checked by:
-  `test_reads_whether_the_project_plays_and_where`. The error, and a project whose tab is not in front,
-  are untested.*
+  plays already as it is. `Project.play(start)` first moves the edit cursor to start, a position in
+  quarter notes, and a project that plays already plays on from there. It raises `Error` when REAPER does
+  not play then, such as when its audio device does not run. `Project.stop()` stops the project.
+  *Checked by: `test_reads_whether_the_project_plays_and_where`,
+  `test_plays_from_a_position_and_tells_where_the_project_ends`. The error, and a project whose tab is
+  not in front, are untested.*
 - **O-10** `Effect.show()` opens the window of the effect, floating, and `Effect.hide()` closes it.
   `Effect.shown()` tells whether its window is open, floating or in the window of its chain. The window
   is on the desktop of the REAPER that holds the effect: in sight for the REAPER in use, out of sight
   for a REAPER apart on Windows (A-5). *Checked by: `test_opens_and_closes_the_window_of_an_effect`.*
+- **O-11** `Project.length()` tells where the project ends, in quarter notes: at the end of its last
+  item, marker or region, or 0 when it has none. *Checked by:
+  `test_plays_from_a_position_and_tells_where_the_project_ends`. Markers and regions are untested.*
 
 ## 5. Edits
 
